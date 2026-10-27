@@ -1,4 +1,4 @@
-"""A pose snapshot from the game (PoseSnapshot.dll: F10) -> a Blender scene, opened in Blender.
+"""A pose snapshot from the game (PoseSnapshot.dll: F12) -> a Blender scene, opened in Blender.
 
 Every worn part is rebuilt from its own NIF the way the game draws it: each vertex = sum of weight x (bone world
 transform from the snapshot @ the NIF's skin -> bone transform) @ the vertex - so the meshes stand exactly as they did

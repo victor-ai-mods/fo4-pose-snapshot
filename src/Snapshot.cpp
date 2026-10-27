@@ -10,7 +10,7 @@ namespace PS
 {
 	namespace
 	{
-		constexpr int   kDefaultKey = 0x79;  // F10
+		constexpr int   kDefaultKey = 0x7B;  // F12
 		constexpr float kRadius = 1000.0F;   // actors this close to the player are dumped (and the player)
 
 		// BSSkin::Instance (1.10.163, BSSkin::Instance::LinkObject): BSTArray<NiAVObject*> bones at +0x10 (data) and
@@ -21,7 +21,7 @@ namespace PS
 		std::atomic<bool> g_pending{ false };
 		int               g_key = kDefaultKey;
 
-		// Data\F4SE\Plugins\PoseSnapshot.ini: Key=<virtual key code, e.g. 0x79 = F10>
+		// Data\F4SE\Plugins\PoseSnapshot.ini: Key=<virtual key code, e.g. 0x7B = F12>
 		void ReadSettings()
 		{
 			std::ifstream in("Data\\F4SE\\Plugins\\PoseSnapshot.ini");

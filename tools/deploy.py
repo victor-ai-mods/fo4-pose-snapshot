@@ -4,7 +4,7 @@
     python tools/deploy.py           — PoseSnapshot.dll в Data\\F4SE\\Plugins
     python tools/deploy.py --remove  — убрать DLL
 
-Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F10 в игре).
+Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F12 в игре).
 Перезаписываемая старая DLL сначала уезжает в <игра>\\Backup.
 """
 
