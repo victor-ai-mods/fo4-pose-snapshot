@@ -113,6 +113,18 @@ def colour(name):
     return SKIN if any(w in name.lower() for w in SKIN_WORDS) else (0.55, 0.55, 0.58)
 
 
+def similarity(a, b):
+    """scale s, rotation r, translation t with b ~ s * r @ a + t (Umeyama)"""
+    ca, cb = a.mean(0), b.mean(0)
+    x, y = a - ca, b - cb
+    u, d, vt = np.linalg.svd(y.T @ x / len(a))
+    e = np.eye(3)
+    e[2, 2] = np.sign(np.linalg.det(u @ vt))
+    r = u @ e @ vt
+    s = (d * np.diag(e)).sum() / (x ** 2).sum(1).mean()
+    return s, r, cb - s * r @ ca
+
+
 def particle_colours(pos, fixed, idx):
     """the debug items' gradient (cloth_debug.gradient) for particles idx"""
     import colorsys
@@ -234,6 +246,25 @@ def actor_objects(actor, files, origin):
             label = 'Шарики под костями пальто (%d из %d)' % (len(ids), n)
             print('  %s: no cloth debug bones - %d of %d particles from the coat\'s cloth bones' % (
                 os.path.basename(rel), len(ids), n))
+        # the particles straight from Havok (the snapshot's "cloth"): all of them, in the cloth's own space - put in
+        # the world by the best fit onto the ones known from bones
+        hv = [c for c in actor.get('cloth', []) if source(c['node'])[0] in (rel, None)]
+        sims = [s for c in hv for inst in c['instances'] for s in inst['sims'] if len(s['pos']) == 3 * n]
+        if sims:
+            raw = np.array(sims[0]['pos'], float).reshape(n, 3)
+            state = next(inst['state'] for c in hv for inst in c['instances'] if sims[0] in inst['sims'])
+            names = [pf.cstr(pf.local[o + hkx_cloth.STATE_NAME]) for o, cl in pf.objects if cl == 'hclClothState']
+            if len(ids) >= 3:
+                s, r, t = similarity(raw[ids], pts)
+                placed = s * raw @ r.T + t
+                err = np.abs(placed[ids] - pts).max()
+                print('  Havok particles: %d, state %d (%s); onto %d known: scale %.4f, worst %.3f' % (
+                    n, state, names[state] if state < len(names) else '?', len(ids), s, err))
+            else:
+                placed = raw - origin
+                print('  Havok particles: %d, state %d, nothing to fit to - taken as world' % (n, state))
+            ids, pts = np.arange(n), placed
+            label = 'Шарики из Havok (состояние %s)' % (names[state] if state < len(names) else state)
         if len(ids):
             where = {int(i): k for k, i in enumerate(ids)}
             extra.append(dict(kind='points', name=label, collection='Ткань', pos=pts, colours=cols[ids], ids=ids,

@@ -86,6 +86,59 @@ namespace PS
 			return a_form ? std::format("\"0x{:08X}\""sv, a_form->GetFormID()) : "null"s;
 		}
 
+		template <class T>
+		T At(const std::byte* a_base, std::size_t a_offset)
+		{
+			return *reinterpret_cast<const T*>(a_base + a_offset);
+		}
+
+		// hkArray: data pointer, int32 size
+		std::span<const std::byte* const> PointerArray(const std::byte* a_base, std::size_t a_offset)
+		{
+			const auto data = At<const std::byte* const*>(a_base, a_offset);
+			const auto size = At<std::int32_t>(a_base, a_offset + 8);
+			return data && size > 0 ? std::span(data, static_cast<std::size_t>(size)) : std::span<const std::byte* const>{};
+		}
+
+		// hkVector4 array -> "[x,y,z,x,y,z,...]"
+		std::string Vectors(const std::byte* a_base, std::size_t a_offset)
+		{
+			const auto data = At<const float*>(a_base, a_offset);
+			const auto size = At<std::int32_t>(a_base, a_offset + 8);
+			std::string out;
+			for (std::int32_t i = 0; data && i < size; ++i) {
+				out += std::format("{}{},{},{}"sv, i ? "," : "", data[4 * i], data[4 * i + 1], data[4 * i + 2]);
+			}
+			return "[" + out + "]";
+		}
+
+		// BSClothExtraData (1.10.163): BSTArray<hkRefPtr<hclClothInstance>> at +0x60, size +0x70 (ReleaseInstances,
+		// CreateInstance). hclClothInstance (its constructor): +0x18 current state, +0x20 hkArray of
+		// hclSimClothInstance*. hclSimClothInstance (hclMoveParticlesOperator::_execute_float): +0x18 hkArray of the
+		// particles' current positions, +0x28 the previous ones (hkVector4)
+		std::string ClothInstances(const std::byte* a_extra)
+		{
+			const auto data = At<const std::byte* const*>(a_extra, 0x60);
+			const auto size = At<std::uint32_t>(a_extra, 0x70);
+			std::string out;
+			for (std::uint32_t k = 0; data && k < size; ++k) {
+				const auto inst = data[k];
+				if (!inst) {
+					continue;
+				}
+				std::string sims;
+				for (const auto sim : PointerArray(inst, 0x20)) {
+					if (sim) {
+						sims += std::format("{}{{\"pos\":{},\"prev\":{}}}"sv, sims.empty() ? "" : ",", Vectors(sim, 0x18),
+							Vectors(sim, 0x28));
+					}
+				}
+				out += std::format("{}{{\"state\":{},\"sims\":[{}]}}"sv, out.empty() ? "" : ",", At<std::uint32_t>(inst, 0x18),
+					sims);
+			}
+			return out;
+		}
+
 		struct Dump
 		{
 			std::vector<const RE::NiAVObject*>                 nodes;
@@ -163,6 +216,22 @@ namespace PS
 				}
 			}
 
+			// the cloth simulations: the particles straight from Havok
+			std::string cloth;
+			for (std::size_t i = 0; i < d.nodes.size(); ++i) {
+				const auto extra = d.nodes[i]->extra;
+				if (!extra) {
+					continue;
+				}
+				for (const auto data : *extra) {
+					const auto rtti = data ? data->GetRTTI() : nullptr;
+					if (rtti && std::string_view(rtti->GetName()) == "BSClothExtraData"sv) {
+						cloth += std::format("{}{{\"node\":{},\"instances\":[{}]}}"sv, cloth.empty() ? "" : ",\n", i,
+							ClothInstances(reinterpret_cast<const std::byte*>(data)));
+					}
+				}
+			}
+
 			// nodes last: geometry and parts may add bones from outside the tree
 			std::string nodes;
 			for (std::size_t i = 0; i < d.nodes.size(); ++i) {
@@ -177,9 +246,9 @@ namespace PS
 			const auto file = base ? base->GetFile(0) : nullptr;
 			const auto pos = a_actor->GetPosition();
 			return std::format("{{\"form\":{},\"base\":{},\"base_file\":{},\"name\":{},\"pos\":[{},{},{}],\n"
-			                   "\"parts\":[{}],\n\"geometry\":[{}],\n\"nodes\":[\n{}]}}"sv,
+			                   "\"parts\":[{}],\n\"geometry\":[{}],\n\"cloth\":[{}],\n\"nodes\":[\n{}]}}"sv,
 				FormID(a_actor), FormID(base), Quote(file ? file->filename : ""), Quote(a_actor->GetDisplayFullName()),
-				pos.x, pos.y, pos.z, parts, geometry, nodes);
+				pos.x, pos.y, pos.z, parts, geometry, cloth, nodes);
 		}
 
 		void Take()
