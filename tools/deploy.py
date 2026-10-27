@@ -12,6 +12,7 @@ import argparse
 import datetime
 import os
 import shutil
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,8 +22,12 @@ TARGET = os.path.join(GAME, 'Data', 'F4SE', 'Plugins', DLL)
 
 
 def game_running():
-    out = os.popen('tasklist /FI "IMAGENAME eq Fallout4.exe" /NH').read()
-    return 'fallout4.exe' in out.lower()
+    """this game folder's Fallout4.exe is running (other copies - Dev, AE, NG benches - do not hold its DLL)"""
+    out = subprocess.run(['powershell', '-NoProfile', '-Command',
+                          '(Get-Process Fallout4 -ErrorAction SilentlyContinue).Path'],
+                         capture_output=True, text=True).stdout
+    exe = os.path.normcase(os.path.join(GAME, 'Fallout4.exe'))
+    return any(os.path.normcase(line.strip()) == exe for line in out.splitlines())
 
 
 def backup(path):
