@@ -98,7 +98,9 @@ def rods(pos, edges, r, sides=4):
 
 
 def capsule(a, b, r, seg=16, rings=6):
-    """a closed capsule mesh between a and b"""
+    """a closed capsule mesh between a and b; r a radius or [at a, at b] (a tapered capsule: two half spheres and the
+    tube between)"""
+    ra, rb = (r, r) if np.isscalar(r) else r
     a, b = np.array(a), np.array(b)
     d = b - a
     ln = np.linalg.norm(d)
@@ -107,7 +109,7 @@ def capsule(a, b, r, seg=16, rings=6):
     u /= np.linalg.norm(u)
     w = np.cross(d, u)
     vs, rows = [], []
-    for end, sign in ((a, -1), (b, 1)):
+    for end, r, sign in ((a, ra, -1), (b, rb, 1)):
         for k in range(rings + 1):
             phi = (math.pi / 2) * (k / rings) if sign < 0 else (math.pi / 2) * (1 - k / rings)
             rows.append(len(vs))

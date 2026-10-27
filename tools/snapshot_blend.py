@@ -217,13 +217,14 @@ def actor_objects(actor, files, origin):
         pf = hkx_cloth.find(raw)
         m = pf.sim_mesh()
         snames, models = skeleton_models(pf)
-        for bone, frame, (a, b, r) in capsules(pf, snames, models):
+        for bone, frame, (a, b, ra, rb) in capsules(pf, snames, models):
             if bone not in named:
                 continue
             w = world_c[named[bone]] @ np.linalg.inv(models[snames.index(bone)]) @ frame    # bone @ offset
             ends = [(w @ np.r_[e, 1.0])[:3] for e in (a, b)]
             extra.append(dict(kind='capsule', name='Капсула %s' % bone, collection='Ткань',
-                              ends=[list(map(float, e)) for e in ends], radius=float(r), colour=(0.2, 0.85, 0.9)))
+                              ends=[list(map(float, e)) for e in ends], radius=[float(ra), float(rb)],
+                              colour=(0.2, 0.85, 0.9)))
         n = len(m['pos'])
         fixed = set(m['fixed'])
         cols = particle_colours(np.array(m['pos']), fixed, np.arange(n))
