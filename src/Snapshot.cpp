@@ -14,9 +14,13 @@ namespace PS
 		constexpr float kRadius = 1000.0F;   // actors this close to the player are dumped (and the player)
 
 		// BSSkin::Instance (1.10.163, BSSkin::Instance::LinkObject): BSTArray<NiAVObject*> bones at +0x10 (data) and
-		// +0x20 (size), the bones' world transform pointers at +0x28
+		// +0x20 (size), BSTArray<NiTransform*> of the world transforms the renderer uses at +0x28 / +0x38
+		// (BSGraphics::Utility::CalculateBoneMatrices) - set also for bones of the flattened bone tree, whose node
+		// pointer stays null (the CBBE *_skin bones on a vanilla skeleton)
 		constexpr std::size_t kSkinBones = 0x10;
 		constexpr std::size_t kSkinBoneCount = 0x20;
+		constexpr std::size_t kSkinWorlds = 0x28;
+		constexpr std::size_t kSkinWorldCount = 0x38;
 
 		std::atomic<bool> g_pending{ false };
 		int               g_key = kDefaultKey;
@@ -186,20 +190,26 @@ namespace PS
 			Dump d;
 			d.Walk(a_actor->Get3D(), -1);
 
-			// skinned geometry: the bones the game deforms it with, as node indices
+			// skinned geometry: the bones the game deforms it with, as node indices (-1: none - a bone of the flattened
+			// bone tree), and the world transforms the renderer reads for them (null: none)
 			std::string geometry;
 			for (const auto geom : d.geometry) {
-				std::string bones;
+				std::string bones, worlds;
 				const auto  skin = reinterpret_cast<const std::byte*>(geom->skinInstance.get());
 				if (skin) {
-					const auto data = *reinterpret_cast<const RE::NiAVObject* const* const*>(skin + kSkinBones);
-					const auto count = *reinterpret_cast<const std::uint32_t*>(skin + kSkinBoneCount);
+					const auto data = At<const RE::NiAVObject* const*>(skin, kSkinBones);
+					const auto count = At<std::uint32_t>(skin, kSkinBoneCount);
+					const auto xfs = At<const RE::NiTransform* const*>(skin, kSkinWorlds);
+					const auto xcount = At<std::uint32_t>(skin, kSkinWorldCount);
 					for (std::uint32_t k = 0; data && k < count; ++k) {
 						bones += std::format("{}{}"sv, k ? "," : "", d.Find(data[k]));
 					}
+					for (std::uint32_t k = 0; xfs && k < xcount; ++k) {
+						worlds += std::format("{}{}"sv, k ? "," : "", xfs[k] ? Transform(*xfs[k]) : "null"s);
+					}
 				}
-				geometry += std::format("{}{{\"node\":{},\"skinned\":{},\"bones\":[{}]}}"sv, geometry.empty() ? "" : ",",
-					d.index.at(geom), skin ? "true" : "false", bones);
+				geometry += std::format("{}{{\"node\":{},\"skinned\":{},\"bones\":[{}],\"bone_worlds\":[{}]}}"sv,
+					geometry.empty() ? "" : ",", d.index.at(geom), skin ? "true" : "false", bones, worlds);
 			}
 
 			// the worn parts: their model files and the roots of their 3D

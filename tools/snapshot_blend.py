@@ -6,8 +6,9 @@ in the game at that frame. Per actor a collection with a collection per part (it
 (its collision capsules; the sim particles when a cloth debug item is worn) and the skeleton; any of them shown or
 hidden in the outliner. The camera is the game's.
 
-  python snapshot_blend.py [snap.json] [--no-open] [--preview]    (default: the newest snapshot; --preview: also
-                                                                    <the snapshot>.png from the game's camera)
+  python snapshot_blend.py [snap.json] [--all] [--no-open] [--preview]
+      default: the newest snapshot, the actors wearing a winter coat; --all: everyone in it; --preview: also
+      <the snapshot>.png from the game's camera
 
 -> <the snapshot>.blend next to it.
 """
@@ -34,6 +35,7 @@ from run_blender import BLENDER, run  # noqa: E402
 DATA = r'D:\Games\Fallout 4\Data'
 HIDDEN = 0x1                        # NiAVObject flags: app culled
 DEBUG_BONE = 'CLOTH_DBG_'           # the winter coats' cloth debug items: one bone per sim particle
+COATS = 'wintercoats\\'             # the scene shows the actors wearing these (--all: everyone in the snapshot)
 # shape name start -> colour (the rest: grey)
 COLOURS = [
     ('ClothDebug_free', None), ('ClothDebug_fixed', (0.95, 0.95, 0.95)), ('ClothDebug_links', (0.2, 0.85, 0.3)),
@@ -54,9 +56,11 @@ SNAPS = os.path.join(documents(), 'My Games', 'Fallout4', 'F4SE', 'PoseSnapshot'
 
 
 def xf(a):
-    """the snapshot's transform (rotation rows, translation, scale) -> 4x4"""
+    """the snapshot's transform (NiMatrix3 as stored, translation, scale) -> 4x4. The stored rows are the columns of
+    the rotation that acts on column vectors (checked on a real snapshot: world = parent world @ local holds this way
+    for all 240 nodes of a still actor, not the other way)"""
     m = np.eye(4)
-    m[:3, :3] = np.array(a[:9]).reshape(3, 3) * a[12]
+    m[:3, :3] = np.array(a[:9]).reshape(3, 3).T * a[12]
     m[:3, 3] = a[9:12]
     return m
 
@@ -113,18 +117,6 @@ def colour(name):
     return SKIN if any(w in name.lower() for w in SKIN_WORDS) else (0.55, 0.55, 0.58)
 
 
-def similarity(a, b):
-    """scale s, rotation r, translation t with b ~ s * r @ a + t (Umeyama)"""
-    ca, cb = a.mean(0), b.mean(0)
-    x, y = a - ca, b - cb
-    u, d, vt = np.linalg.svd(y.T @ x / len(a))
-    e = np.eye(3)
-    e[2, 2] = np.sign(np.linalg.det(u @ vt))
-    r = u @ e @ vt
-    s = (d * np.diag(e)).sum() / (x ** 2).sum(1).mean()
-    return s, r, cb - s * r @ ca
-
-
 def particle_colours(pos, fixed, idx):
     """the debug items' gradient (cloth_debug.gradient) for particles idx"""
     import colorsys
@@ -157,7 +149,10 @@ def actor_objects(actor, files, origin):
             i = nodes[i]['parent']
         return None, None
 
-    objects, used = [], set()
+    named = {}
+    for i, n in enumerate(nodes):
+        named.setdefault(n['name'], i)
+    objects, used, missing = [], set(), []
     cloth = {}
     everywhere = [(p['model'], os.path.basename(p['model'])) for p in actor['parts'] if p['model']]
     everywhere.append((facegen, 'Голова'))
@@ -172,19 +167,29 @@ def actor_objects(actor, files, origin):
             if sh is not None:
                 break
         if sh is None:
-            print('  %s: no NIF with shape %s' % (actor['name'], node['name']))
+            missing.append(node['name'])
             continue
         used.add((rel, id(sh)))
         v = np.c_[sh['pos'], np.ones(len(sh['pos']))]
         if g['skinned'] and sh['bonedata']:
-            names = [nodes[b]['name'] for b in g['bones']]
-            if names != sh['bone_names']:
-                print('  %s/%s: the game\'s bone list differs from the NIF\'s' % (label, node['name']))
-            mats = []
-            for b, (r, t) in zip(g['bones'], sh['bonedata']):
+            # the world transforms the renderer reads (also for the flattened bone tree's bones, which have no node)
+            worlds = g.get('bone_worlds') or [None] * len(g['bones'])
+            mats, bad = [], 0
+            for k, (r, t) in enumerate(sh['bonedata']):
                 d = np.eye(4)
                 d[:3, :3], d[:3, 3] = r, t
-                mats.append(world_c[b] @ d)
+                if k < len(worlds) and worlds[k] is not None:
+                    w = xf(worlds[k])
+                    w[:3, 3] -= origin
+                elif k < len(g['bones']) and g['bones'][k] >= 0:
+                    w = world_c[g['bones'][k]]
+                elif sh['bone_names'][k] in named:          # (snapshots without bone_worlds) the node by its name
+                    w = world_c[named[sh['bone_names'][k]]]
+                else:
+                    w, bad = np.zeros((4, 4)), bad + 1
+                mats.append(w @ d)
+            if bad:
+                print('  %s/%s: %d of %d bones without a transform' % (label, node['name'], bad, len(mats)))
             mats = np.array(mats)
             out = np.zeros((len(v), 4))
             wsum = sh['w'].sum(1, keepdims=True)
@@ -197,15 +202,16 @@ def actor_objects(actor, files, origin):
         obj = dict(name=node['name'], collection=label, pos=pos, tris=sh['tris'],
                    hidden=bool(node['flags'] & HIDDEN), colour=colour(node['name']))
         if node['name'].startswith('ClothDebug_free') and g['skinned']:
-            obj['particle_bones'] = [nodes[g['bones'][k]]['name'] for k in sh['bi'][:, 0]]
+            obj['particle_bones'] = [nodes[g['bones'][k]]['name'] if g['bones'][k] >= 0 else ''
+                                     for k in sh['bi'][:, 0]]
         objects.append(obj)
         if raw is not None and rel not in cloth and b'hclClothData' in raw:
             cloth[rel] = raw
+    if missing:
+        print('  %s: %d shapes not from a worn NIF (weapon, hair...): %s' % (
+            actor['name'], len(missing), ', '.join(missing[:6]) + (' ...' if len(missing) > 6 else '')))
 
     # the cloth: capsules on their bones; the particles where the debug bones are; links between them
-    named = {}
-    for i, n in enumerate(nodes):
-        named.setdefault(n['name'], i)
     extra = []
     for rel, raw in cloth.items():
         pf = hkx_cloth.find(raw)
@@ -226,45 +232,27 @@ def actor_objects(actor, files, origin):
             if 'particle_bones' in o:
                 ids = [int(b[len(DEBUG_BONE):]) if b.startswith(DEBUG_BONE) else 0 for b in o.pop('particle_bones')]
                 o['colours'] = cols[ids]
-        if all((DEBUG_BONE + '%03d' % i) in named for i in range(n)):
+        # the particles straight from Havok (the snapshot's "cloth"; world space, checked on the first snapshot:
+        # their centre on the one of the particles under the coat's cloth bones within 0.2), else from the debug
+        # items' bones
+        ids, pts, label = np.zeros(0, int), np.zeros((0, 3)), ''
+        hv = [c for c in actor.get('cloth', []) if source(c['node'])[0] in (rel, None)]
+        sims = [(inst['state'], s) for c in hv for inst in c['instances'] for s in inst['sims'] if len(s['pos']) == 3 * n]
+        if sims:
+            state, sim = sims[0]
+            names = [pf.cstr(pf.local[o + hkx_cloth.STATE_NAME]) for o, cl in pf.objects if cl == 'hclClothState']
+            name = names[state] if state < len(names) else str(state)
+            ids, pts = np.arange(n), np.array(sim['pos'], float).reshape(n, 3) - origin
+            label = 'Шарики из Havok (состояние %s)' % name
+            stretch = np.array([np.linalg.norm(pts[a] - pts[b]) / rl for a, b, rl, _k in m['links']])
+            print('  %s: %d particles from Havok, state %d (%s); links at %.2f..%.2f of their rest length' % (
+                os.path.basename(rel), n, state, name, stretch.min(), stretch.max()))
+        elif all((DEBUG_BONE + '%03d' % i) in named for i in range(n)):
             ids = np.arange(n)
             pts = np.array([world_c[named[DEBUG_BONE + '%03d' % i]][:3, 3] for i in range(n)])
             label = 'Шарики'
         else:
-            # no debug bones: the particles under the coat's own cloth bones, exactly - each bone rides a sim
-            # triangle, bone = F @ local, F's columns v0 - c, v1 - c, their cross, the centre c
-            found = {}
-            for name, tri, local in pf.bone_deform():
-                if name in named:
-                    f = world_c[named[name]] @ np.linalg.inv(np.array(local))
-                    c = f[:3, 3]
-                    v0, v1 = c + f[:3, 0], c + f[:3, 1]
-                    for i, p in zip(m['triangles'][tri], (v0, v1, 3 * c - v0 - v1)):
-                        found[i] = p
-            ids = np.array(sorted(found), dtype=int)
-            pts = np.array([found[i] for i in ids]).reshape(-1, 3)
-            label = 'Шарики под костями пальто (%d из %d)' % (len(ids), n)
-            print('  %s: no cloth debug bones - %d of %d particles from the coat\'s cloth bones' % (
-                os.path.basename(rel), len(ids), n))
-        # the particles straight from Havok (the snapshot's "cloth"): all of them, in the cloth's own space - put in
-        # the world by the best fit onto the ones known from bones
-        hv = [c for c in actor.get('cloth', []) if source(c['node'])[0] in (rel, None)]
-        sims = [s for c in hv for inst in c['instances'] for s in inst['sims'] if len(s['pos']) == 3 * n]
-        if sims:
-            raw = np.array(sims[0]['pos'], float).reshape(n, 3)
-            state = next(inst['state'] for c in hv for inst in c['instances'] if sims[0] in inst['sims'])
-            names = [pf.cstr(pf.local[o + hkx_cloth.STATE_NAME]) for o, cl in pf.objects if cl == 'hclClothState']
-            if len(ids) >= 3:
-                s, r, t = similarity(raw[ids], pts)
-                placed = s * raw @ r.T + t
-                err = np.abs(placed[ids] - pts).max()
-                print('  Havok particles: %d, state %d (%s); onto %d known: scale %.4f, worst %.3f' % (
-                    n, state, names[state] if state < len(names) else '?', len(ids), s, err))
-            else:
-                placed = raw - origin
-                print('  Havok particles: %d, state %d, nothing to fit to - taken as world' % (n, state))
-            ids, pts = np.arange(n), placed
-            label = 'Шарики из Havok (состояние %s)' % (names[state] if state < len(names) else state)
+            print('  %s: no particles in the snapshot' % os.path.basename(rel))
         if len(ids):
             where = {int(i): k for k, i in enumerate(ids)}
             extra.append(dict(kind='points', name=label, collection='Ткань', pos=pts, colours=cols[ids], ids=ids,
@@ -283,10 +271,11 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     path = args[0] if args else max(glob.glob(os.path.join(SNAPS, 'snap_*.json')), key=os.path.getmtime)
     snap = json.load(open(path, encoding='utf-8'))
-    print(os.path.basename(path), ':', ', '.join(a['name'] for a in snap['actors']))
     actors = snap['actors']
-    main_actor = next((a for a in actors[1:] if a['geometry']), actors[0])
-    origin = np.array(main_actor['pos'])
+    if '--all' not in sys.argv:          # only those wearing a coat of the mod
+        actors = [a for a in actors if any(p['model'].lower().startswith(COATS) for p in a['parts'])] or actors
+    print(os.path.basename(path), ':', ', '.join(a['name'] for a in actors))
+    origin = np.array(actors[0]['pos'])
     files = Files()
     spec = {'actors': [], 'camera': None, 'origin': origin.tolist()}
     arrays = {}
