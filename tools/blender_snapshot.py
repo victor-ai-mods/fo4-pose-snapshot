@@ -146,7 +146,10 @@ for actor in spec['actors']:
             ob.display_type = 'WIRE'
         elif x['kind'] == 'points':
             pos = arr[x['pos']]
-            ob = mesh(x['name'], c, pos, colour=(1.0, 0.8, 0.2))           # vertex i = particle i
+            ob = mesh(x['name'], c, pos, colour=(1.0, 0.8, 0.2))
+            if 'ids' in x:                                   # the particle's number (Spreadsheet: "particle")
+                at = ob.data.attributes.new('particle', 'INT', 'POINT')
+                at.data.foreach_set('value', [int(i) for i in arr[x['ids']]])
             sv, sf = icosphere(x['radius'])
             v = (pos[:, None, :] + sv[None]).reshape(-1, 3)
             f = [[i * len(sv) + k for k in tri] for i in range(len(pos)) for tri in sf]

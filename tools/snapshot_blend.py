@@ -215,14 +215,33 @@ def actor_objects(actor, files, origin):
                 ids = [int(b[len(DEBUG_BONE):]) if b.startswith(DEBUG_BONE) else 0 for b in o.pop('particle_bones')]
                 o['colours'] = cols[ids]
         if all((DEBUG_BONE + '%03d' % i) in named for i in range(n)):
+            ids = np.arange(n)
             pts = np.array([world_c[named[DEBUG_BONE + '%03d' % i]][:3, 3] for i in range(n)])
-            extra.append(dict(kind='points', name='Шарики (номера = индексы вершин)', collection='Ткань',
-                              pos=pts, colours=cols, radius=1.6))
-            for key, label, c in (('links', 'Связи', (0.2, 0.85, 0.3)), ('stretch', 'Поводки', (0.9, 0.2, 0.15))):
-                extra.append(dict(kind='edges', name=label, collection='Ткань', pos=pts,
-                                  edges=[[a, b] for a, b, _r, _k in m[key]], colour=c, hidden=key == 'stretch'))
+            label = 'Шарики'
         else:
-            print('  %s: no cloth debug bones - only the capsules' % os.path.basename(rel))
+            # no debug bones: the particles under the coat's own cloth bones, exactly - each bone rides a sim
+            # triangle, bone = F @ local, F's columns v0 - c, v1 - c, their cross, the centre c
+            found = {}
+            for name, tri, local in pf.bone_deform():
+                if name in named:
+                    f = world_c[named[name]] @ np.linalg.inv(np.array(local))
+                    c = f[:3, 3]
+                    v0, v1 = c + f[:3, 0], c + f[:3, 1]
+                    for i, p in zip(m['triangles'][tri], (v0, v1, 3 * c - v0 - v1)):
+                        found[i] = p
+            ids = np.array(sorted(found), dtype=int)
+            pts = np.array([found[i] for i in ids]).reshape(-1, 3)
+            label = 'Шарики под костями пальто (%d из %d)' % (len(ids), n)
+            print('  %s: no cloth debug bones - %d of %d particles from the coat\'s cloth bones' % (
+                os.path.basename(rel), len(ids), n))
+        if len(ids):
+            where = {int(i): k for k, i in enumerate(ids)}
+            extra.append(dict(kind='points', name=label, collection='Ткань', pos=pts, colours=cols[ids], ids=ids,
+                              radius=1.6))
+            for key, name, c in (('links', 'Связи', (0.2, 0.85, 0.3)), ('stretch', 'Поводки', (0.9, 0.2, 0.15))):
+                edges = [[where[a], where[b]] for a, b, _r, _k in m[key] if a in where and b in where]
+                extra.append(dict(kind='edges', name=name, collection='Ткань', pos=pts, edges=edges, colour=c,
+                                  hidden=key == 'stretch'))
     # every node as an empty with its name and axes (the collection hidden)
     extra.append(dict(kind='skeleton', name='Узлы', collection='Узлы скелета', matrices=np.array(world_c),
                       names=[n['name'] for n in nodes]))
@@ -257,8 +276,8 @@ def main():
             ent['objects'].append(e)
         for k, x in enumerate(extra):
             pre = 'a%d_x%d_' % (ai, k)
-            e = {key: x[key] for key in x if key not in ('pos', 'colours', 'edges', 'matrices', 'names')}
-            for key in ('pos', 'colours', 'edges', 'matrices'):
+            e = {key: x[key] for key in x if key not in ('pos', 'colours', 'edges', 'matrices', 'ids', 'names')}
+            for key in ('pos', 'colours', 'edges', 'matrices', 'ids'):
                 if key in x:
                     e[key] = put(pre + key, x[key])
             if 'names' in x:
