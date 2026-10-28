@@ -161,11 +161,19 @@ def actor_objects(actor, files, origin):
         rel, label = source(g['node'])
         sh = None
         # its part's NIF, else (the game moved it out from under its part's root) any worn NIF with that shape
-        for rel, label in ([(rel, label)] if rel else []) + everywhere:
+        own = (rel, label)
+        for rel, label in ([own] if own[0] else []) + everywhere:
             shapes, raw = files.shapes(rel)
             sh = next((s for s in shapes or () if s['name'] == node['name'] and (rel, id(s)) not in used), None)
             if sh is not None:
                 break
+        if sh is None and own[0] and g['skinned']:
+            # the game renames some shapes (the hands: node " (00000D6C)[1]/ (00000D64)" for BaseFemaleHands3rd:0) -
+            # its part's only shape with as many bones
+            rel, label = own
+            shapes, raw = files.shapes(rel)
+            same = [s for s in shapes or () if len(s['bone_names']) == len(g['bones']) and (rel, id(s)) not in used]
+            sh = same[0] if len(same) == 1 else None
         if sh is None:
             missing.append(node['name'])
             continue
@@ -199,7 +207,7 @@ def actor_objects(actor, files, origin):
             pos = out[:, :3]
         else:
             pos = (world_c[g['node']] @ v.T).T[:, :3]
-        obj = dict(name=node['name'], collection=label, pos=pos, tris=sh['tris'],
+        obj = dict(name=sh['name'], collection=label, pos=pos, tris=sh['tris'],
                    hidden=bool(node['flags'] & HIDDEN), colour=colour(node['name']))
         if node['name'].startswith('ClothDebug_free') and g['skinned']:
             obj['particle_bones'] = [nodes[g['bones'][k]]['name'] if g['bones'][k] >= 0 else ''
