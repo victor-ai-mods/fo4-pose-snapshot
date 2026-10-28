@@ -65,6 +65,27 @@ def xf(a):
     return m
 
 
+def havok_offset(pf, m, P, bones):
+    """Havok keeps a cloth's particles relative to an origin of its own (2026-10-28, tour snapshots in the open world:
+    world - dumped = Cait's position at the tour's start, constant while she walked 500, no rotation; 0 in the
+    interior snapshots of 02:32) -> (what to add to the dumped particles P, the fit's residual max). From the fixed
+    particles: the Skin Simulation operator puts them on the bones exactly. bones: lower case name -> 4x4 world (the
+    renderer's transforms for the flattened bone tree's *_skin bones, which carry the fixed particles)"""
+    sk = pf.skin()
+    snames, _models = skeleton_models(pf)
+    fixed = sorted(m['fixed'])
+    X = []
+    for q in fixed:
+        lp, _nl, inf = sk['vertices'][sk['move'][q]]
+        if any(snames[sk['bones'][k]].lower() not in bones for k, _w in inf):
+            return np.zeros(3), np.inf
+        M = sum(w * (bones[snames[sk['bones'][k]].lower()] @ np.array(sk['bone_from_skin'][k])) for k, w in inf)
+        X.append((M @ np.r_[lp, 1])[:3])
+    d = np.array(X) - P[fixed]
+    off = d.mean(0)
+    return off, float(np.linalg.norm(d - off, axis=1).max())
+
+
 class Files:
     """meshes from loose files first, then the archives"""
 
@@ -153,6 +174,7 @@ def actor_objects(actor, files, origin):
     for i, n in enumerate(nodes):
         named.setdefault(n['name'], i)
     objects, used, missing = [], set(), []
+    bones = {n['name'].lower(): world_c[i] for i, n in enumerate(nodes)}  # + the skinned shapes' bone transforms
     cloth = {}
     everywhere = [(p['model'], os.path.basename(p['model'])) for p in actor['parts'] if p['model']]
     everywhere.append((facegen, 'Голова'))
@@ -195,6 +217,8 @@ def actor_objects(actor, files, origin):
                     w = world_c[named[sh['bone_names'][k]]]
                 else:
                     w, bad = np.zeros((4, 4)), bad + 1
+                if w.any():
+                    bones[sh['bone_names'][k].lower()] = w
                 mats.append(w @ d)
             if bad:
                 print('  %s/%s: %d of %d bones without a transform' % (label, node['name'], bad, len(mats)))
@@ -241,9 +265,8 @@ def actor_objects(actor, files, origin):
             if 'particle_bones' in o:
                 ids = [int(b[len(DEBUG_BONE):]) if b.startswith(DEBUG_BONE) else 0 for b in o.pop('particle_bones')]
                 o['colours'] = cols[ids]
-        # the particles straight from Havok (the snapshot's "cloth"; world space, checked on the first snapshot:
-        # their centre on the one of the particles under the coat's cloth bones within 0.2), else from the debug
-        # items' bones
+        # the particles straight from Havok (the snapshot's "cloth"; relative to Havok's own origin - moved onto the
+        # bones by havok_offset), else from the debug items' bones
         ids, pts, label = np.zeros(0, int), np.zeros((0, 3)), ''
         hv = [c for c in actor.get('cloth', []) if source(c['node'])[0] in (rel, None)]
         sims = [(inst['state'], s) for c in hv for inst in c['instances'] for s in inst['sims'] if len(s['pos']) == 3 * n]
@@ -251,11 +274,15 @@ def actor_objects(actor, files, origin):
             state, sim = sims[0]
             names = [pf.cstr(pf.local[o + hkx_cloth.STATE_NAME]) for o, cl in pf.objects if cl == 'hclClothState']
             name = names[state] if state < len(names) else str(state)
-            ids, pts = np.arange(n), np.array(sim['pos'], float).reshape(n, 3) - origin
+            ids, pts = np.arange(n), np.array(sim['pos'], float).reshape(n, 3)
+            off, res = havok_offset(pf, m, pts, bones)
+            pts = pts + off
             label = 'Шарики из Havok (состояние %s)' % name
             stretch = np.array([np.linalg.norm(pts[a] - pts[b]) / rl for a, b, rl, _k in m['links']])
-            print('  %s: %d particles from Havok, state %d (%s); links at %.2f..%.2f of their rest length' % (
-                os.path.basename(rel), n, state, name, stretch.min(), stretch.max()))
+            print('  %s: %d particles from Havok, state %d (%s), Havok origin %s (fixed ones on the bones within %.2f); '
+                  'links at %.2f..%.2f of their rest length' % (os.path.basename(rel), n, state, name,
+                                                                 np.round(origin + off, 1), res, stretch.min(),
+                                                                 stretch.max()))
         elif all((DEBUG_BONE + '%03d' % i) in named for i in range(n)):
             ids = np.arange(n)
             pts = np.array([world_c[named[DEBUG_BONE + '%03d' % i]][:3, 3] for i in range(n)])
