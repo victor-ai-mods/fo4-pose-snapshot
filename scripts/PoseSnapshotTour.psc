@@ -15,12 +15,30 @@ ReferenceAlias Function Role(Quest akQuest, int aiAlias) global
 	return akQuest.GetAlias(aiAlias) as ReferenceAlias
 EndFunction
 
-; she takes a role (its package) towards akDest while a series runs, until she is there or 30 s
-Function Go(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep, int aiInterval) global
-	Role(akQuest, 0).ForceRefTo(akDest)
+; she takes the role aiRole (its package) towards akDest; the aliases, the quest and her package into the log, the AI
+; reset once when her package is not the role's (2026-10-28: AmazingFollowerTweaks' TweakFollowersNoLoiterPackage of
+; Followers, priority 90, stayed hers - why the role's did not win was not known)
+ReferenceAlias Function Assign(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep) global
+	ReferenceAlias target = Role(akQuest, 0)
 	ReferenceAlias r = Role(akQuest, aiRole)
+	target.ForceRefTo(akDest)
 	r.ForceRefTo(akActor)
 	akActor.EvaluatePackage()
+	Utility.Wait(0.5)
+	Package p = akActor.GetCurrentPackage()
+	PoseSnapshot.Log(asStep + ": quest running " + akQuest.IsRunning() + ", role " + r + " = " + r.GetReference() + \
+		", target = " + target.GetReference() + ", package " + p)
+	If p != Game.GetFormFromFile(0x800 + aiRole, "PoseSnapshot.esp") as Package
+		akActor.EvaluatePackage(true)
+		Utility.Wait(0.5)
+		PoseSnapshot.Log(asStep + ": after the AI reset package " + akActor.GetCurrentPackage())
+	EndIf
+	return r
+EndFunction
+
+; she takes a role (its package) towards akDest while a series runs, until she is there or 30 s
+Function Go(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep, int aiInterval) global
+	ReferenceAlias r = Assign(akQuest, akActor, aiRole, akDest, asStep)
 	PoseSnapshot.SeriesStart(asStep, 300, aiInterval)
 	float t0 = Utility.GetCurrentRealTime()
 	float d = akActor.GetDistance(akDest)
@@ -38,11 +56,8 @@ EndFunction
 Function Still(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep, float afSeconds) global
 	ReferenceAlias r = None
 	If aiRole > 0
-		Role(akQuest, 0).ForceRefTo(akDest)
-		r = Role(akQuest, aiRole)
-		r.ForceRefTo(akActor)
-		akActor.EvaluatePackage()
-		Utility.Wait(1.5)
+		r = Assign(akQuest, akActor, aiRole, akDest, asStep)
+		Utility.Wait(1.0)
 	EndIf
 	PoseSnapshot.SeriesStart(asStep, (afSeconds * 4.0) as int, 250)
 	Utility.Wait(afSeconds)
