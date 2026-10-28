@@ -415,7 +415,8 @@ namespace PS
 				}
 				--left;
 				++taken;
-				next += std::chrono::milliseconds(interval);
+				// (after a stall - a loading screen, a menu - no burst of the missed shots)
+				next = std::max(next + std::chrono::milliseconds(interval), std::chrono::steady_clock::now());
 				a_tasks->AddTask([this]() {
 					if (Take(dir, true)) {
 						++written;
