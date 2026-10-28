@@ -354,30 +354,36 @@ namespace PS
 			}
 		}
 
-		// a series (the series key): g_seriesShots snapshots of the coat wearers g_seriesInterval ms apart into
-		// PoseSnapshot\series_<stamp> - press, then walk / run / sneak; the key again stops it. Runs on the poll thread,
-		// the shots themselves on the main thread one at a time
+		// a series: snapshots of the coat wearers some ms apart into one folder. By hand (Shift + the series key):
+		// g_seriesShots, g_seriesInterval ms apart into PoseSnapshot\series_<stamp> - press, then walk / run / sneak; the
+		// keys again stop it. From the pose tour's script (SeriesStart / SeriesStop): one folder per step, quiet (the
+		// script tells the steps). Runs on the poll thread, the shots themselves on the main thread one at a time
 		struct Series
 		{
 			std::filesystem::path                 dir;
 			int                                   left = 0;
 			int                                   taken = 0;
+			int                                   interval = 250;
+			bool                                  quiet = false;
 			std::chrono::steady_clock::time_point next;
 			std::atomic<int>                      written{ 0 };
 			std::atomic<bool>                     nobody{ false };
 
 			bool Active() const { return left > 0; }
 
-			void Begin()
+			void Begin(std::filesystem::path a_dir, int a_shots, int a_interval, bool a_quiet)
 			{
-				dir = SnapshotDir() / std::format("series_{}"sv, Stamp());
-				left = g_seriesShots;
+				dir = std::move(a_dir);
+				left = std::max(a_shots, 1);
+				interval = std::max(a_interval, 50);
+				quiet = a_quiet;
 				taken = 0;
 				written = 0;
 				nobody = false;
 				next = std::chrono::steady_clock::now();
-				Hud(std::format("Серия снимков: {} за {:.1f} с — двигайтесь"sv, g_seriesShots,
-					g_seriesShots * g_seriesInterval / 1000.0));
+				if (!quiet) {
+					Hud(std::format("Серия снимков: {} за {:.1f} с — двигайтесь"sv, left, left * interval / 1000.0));
+				}
 			}
 
 			void End(bool a_stopped)
@@ -388,9 +394,11 @@ namespace PS
 				left = 0;
 				logger::info("series {}: {} of {} snapshots{}"sv, dir.string(), written.load(), taken,
 					a_stopped ? " (stopped)" : "");
-				Hud(!written ? "Серия снимков: рядом никого в пальто WinterCoats"s :
-				               std::format("Серия снимков{}: {} в {}"sv, a_stopped ? " остановлена" : " готова",
-								   written.load(), dir.filename().string()));
+				if (!quiet) {
+					Hud(!written ? "Серия снимков: рядом никого в пальто WinterCoats"s :
+					               std::format("Серия снимков{}: {} в {}"sv, a_stopped ? " остановлена" : " готова",
+									   written.load(), dir.filename().string()));
+				}
 			}
 
 			void Tick(const F4SE::TaskInterface* a_tasks)
@@ -407,7 +415,7 @@ namespace PS
 				}
 				--left;
 				++taken;
-				next += std::chrono::milliseconds(g_seriesInterval);
+				next += std::chrono::milliseconds(interval);
 				a_tasks->AddTask([this]() {
 					if (Take(dir, true)) {
 						++written;
@@ -423,6 +431,52 @@ namespace PS
 		};
 
 		Series g_series;
+
+		// the pose tour (the series key): PoseSnapshot.dll calls the global Papyrus function PoseSnapshotTour.Tour(),
+		// the script walks the companion in a coat through the poses and asks for a series per step (the natives
+		// below) into PoseSnapshot\tour_<stamp>\<step>. The poll thread runs the series: the script's requests wait
+		// for it here
+		std::atomic<bool>     g_tourActive{ false };
+		std::filesystem::path g_tourDir;
+		struct Request
+		{
+			std::string label;
+			int         shots = 0;
+			int         interval = 0;
+		};
+		std::mutex             g_requestLock;
+		std::optional<Request> g_startRequest;
+		bool                   g_stopRequest = false;
+		// a tour whose script never reported back (a Papyrus error) frees the key after this long
+		constexpr auto                        kTourTimeout = 180s;
+		std::chrono::steady_clock::time_point g_tourStart;
+
+		void StartTour()
+		{
+			if (g_tourActive && std::chrono::steady_clock::now() - g_tourStart > kTourTimeout) {
+				logger::info("pose tour {}: no TourDone in {} s, dropped"sv, g_tourDir.string(), kTourTimeout.count());
+				g_tourActive = false;
+			}
+			if (g_tourActive.exchange(true)) {
+				Hud("Обход поз уже идёт"s);
+				return;
+			}
+			g_tourStart = std::chrono::steady_clock::now();
+			g_tourDir = SnapshotDir() / std::format("tour_{}"sv, Stamp());
+			Hud("Обход поз: стойте на месте, около минуты"s);
+			const auto tasks = F4SE::GetTaskInterface();
+			tasks->AddTask([]() {
+				const auto game = RE::GameVM::GetSingleton();
+				const auto vm = game ? game->GetVM().get() : nullptr;
+				const bool ok = vm && Papyrus::detail::DispatchStaticCall(vm, RE::BSFixedString("PoseSnapshotTour"),
+				                                                          RE::BSFixedString("Tour"), RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+				logger::info("pose tour {}: {}"sv, g_tourDir.string(), ok ? "started" : "no PoseSnapshotTour.pex?");
+				if (!ok) {
+					g_tourActive = false;
+					RE::SendHUDMessage::ShowHUDMessage("Обход поз: нет скрипта PoseSnapshotTour", nullptr, false, false);
+				}
+			});
+		}
 
 		void Poll()
 		{
@@ -441,18 +495,127 @@ namespace PS
 				was = down;
 				const bool seriesDown = (GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused;
 				if (seriesDown && !seriesWas && tasks) {
-					if (g_series.Active()) {
+					if (g_series.Active() && !g_tourActive) {
 						g_series.End(true);
+					} else if ((GetAsyncKeyState(0x10) & 0x8000) != 0) {          // VK_SHIFT: the series by hand
+						if (!g_tourActive) {
+							g_series.Begin(SnapshotDir() / std::format("series_{}"sv, Stamp()), g_seriesShots,
+								g_seriesInterval, false);
+						}
 					} else {
-						g_series.Begin();
+						StartTour();
 					}
 				}
 				seriesWas = seriesDown;
+				{
+					std::scoped_lock lock(g_requestLock);
+					if (g_stopRequest) {
+						g_stopRequest = false;
+						if (g_series.Active()) {
+							g_series.End(true);
+						}
+					}
+					if (g_startRequest) {
+						if (g_series.Active()) {
+							g_series.End(true);
+						}
+						g_series.Begin(g_tourDir / g_startRequest->label, g_startRequest->shots, g_startRequest->interval,
+							true);
+						g_startRequest.reset();
+					}
+				}
 				if (tasks) {
 					g_series.Tick(tasks);
 				}
 			}
 		}
+
+		// natives of the Papyrus script PoseSnapshot (scripts\PoseSnapshot.psc), for PoseSnapshotTour.psc
+
+		// the actor in a WinterCoats coat nearest to the player (not the player), none: None
+		RE::Actor* CoatWearer(std::monostate)
+		{
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			const auto lists = RE::ProcessLists::GetSingleton();
+			if (!player || !lists) {
+				return nullptr;
+			}
+			const auto here = player->GetPosition();
+			RE::Actor* best = nullptr;
+			float      bestDistance = kRadius;
+			for (auto& handle : lists->highActorHandles) {
+				const auto actor = handle.get();
+				if (actor && actor.get() != player && actor->Get3D() && WearsCoat(actor.get())) {
+					const float d = actor->GetPosition().GetDistance(here);
+					if (d < bestDistance) {
+						best = actor.get();
+						bestDistance = d;
+					}
+				}
+			}
+			return best;
+		}
+
+		// a series of a_shots snapshots a_interval ms apart into the tour's folder\a_label (a running one ends); the
+		// step on the HUD (the script's strings stay ASCII: how the Papyrus compiler stores other text is not known)
+		void SeriesStart(std::monostate, std::string_view a_label, std::int32_t a_shots, std::int32_t a_interval)
+		{
+			static const std::pair<std::string_view, std::string_view> steps[] = { { "1_stand"sv, "стоит"sv },
+				{ "2_walk"sv, "идёт"sv }, { "3_run"sv, "бежит"sv }, { "4_sneak_walk"sv, "идёт крадучись"sv },
+				{ "5_sneak_stand"sv, "крадётся на месте"sv }, { "6_walk_back"sv, "идёт обратно"sv } };
+			const auto it = std::ranges::find_if(steps, [&](const auto& a_step) { return a_step.first == a_label; });
+			Hud(std::format("Обход поз: {}"sv, it != std::end(steps) ? it->second : a_label));
+			std::scoped_lock lock(g_requestLock);
+			g_startRequest = Request{ std::string(a_label), a_shots, a_interval };
+		}
+
+		void SeriesStop(std::monostate)
+		{
+			std::scoped_lock lock(g_requestLock);
+			g_startRequest.reset();
+			g_stopRequest = true;
+		}
+
+		// Actor::StopSneaking (1.10.163 RVA 0xD72510): if sneaking, performs the sneak action - Papyrus has only
+		// StartSneaking
+		void StopSneaking(std::monostate, RE::Actor* a_actor)
+		{
+			if (a_actor) {
+				using func_t = void(RE::Actor*);
+				static REL::Relocation<func_t*> func{ REL::ID(564788) };
+				func(a_actor);
+			}
+		}
+
+		// a_result: 0 done, 1 no one in a coat near the player
+		void TourDone(std::monostate, std::int32_t a_result)
+		{
+			SeriesStop({});
+			logger::info("pose tour done ({}): {}"sv, a_result, g_tourDir.string());
+			Hud(a_result == 1 ? "Обход поз: рядом никого в пальто WinterCoats"s :
+			                    std::format("Обход поз готов: {}"sv, g_tourDir.filename().string()));
+			g_tourActive = false;
+		}
+
+		void Log(std::monostate, std::string_view a_text)
+		{
+			logger::info("tour: {}"sv, a_text);
+		}
+	}
+
+	bool RegisterPapyrus(RE::BSScript::IVirtualMachine* a_vm)
+	{
+		if (!a_vm) {
+			return false;
+		}
+		constexpr auto script = "PoseSnapshot"sv;
+		a_vm->BindNativeMethod(script, "CoatWearer"sv, CoatWearer, false);     // main thread: the process lists
+		a_vm->BindNativeMethod(script, "SeriesStart"sv, SeriesStart, true);
+		a_vm->BindNativeMethod(script, "SeriesStop"sv, SeriesStop, true);
+		a_vm->BindNativeMethod(script, "StopSneaking"sv, StopSneaking, false); // main thread: an actor action
+		a_vm->BindNativeMethod(script, "TourDone"sv, TourDone, true);
+		a_vm->BindNativeMethod(script, "Log"sv, Log, true);
+		return true;
 	}
 
 	void Start()

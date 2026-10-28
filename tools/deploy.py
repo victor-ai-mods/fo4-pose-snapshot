@@ -22,6 +22,7 @@ GAME = os.environ.get('FO4_PATH', r'D:\Games\Fallout 4')
 DLL = 'PoseSnapshot.dll'
 INI = 'PoseSnapshot.ini'
 TARGET = os.path.join(GAME, 'Data', 'F4SE', 'Plugins', DLL)
+SCRIPTS = os.path.join(GAME, 'Data', 'Scripts')
 
 
 def game_running():
@@ -48,11 +49,14 @@ def main():
     args = ap.parse_args()
     if game_running():
         sys.exit('игра запущена — сначала закройте её')
+    scripts = os.path.join(ROOT, 'build', 'scripts')
+    pex = sorted(f for f in os.listdir(scripts) if f.lower().endswith('.pex')) if os.path.isdir(scripts) else []
     if args.remove:
-        if os.path.exists(TARGET):
-            backup(TARGET)
-            os.remove(TARGET)
-        print('убрано:', TARGET)
+        for path in [TARGET] + [os.path.join(SCRIPTS, f) for f in pex]:
+            if os.path.exists(path):
+                backup(path)
+                os.remove(path)
+                print('убрано:', path)
         return
     source = os.path.join(ROOT, 'build', 'vs', 'Release', DLL)
     if not os.path.exists(source):
@@ -65,6 +69,11 @@ def main():
         backup(ini)
     shutil.copy2(os.path.join(ROOT, INI), ini)
     print('положено:', ini)
+    if not pex:
+        sys.exit('нет скриптов обхода поз в %s — сначала python tools/build.py' % scripts)
+    for f in pex:                                   # the pose tour (F10)
+        shutil.copy2(os.path.join(scripts, f), os.path.join(SCRIPTS, f))
+        print('положено:', os.path.join(SCRIPTS, f))
 
 
 if __name__ == '__main__':

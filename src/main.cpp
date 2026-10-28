@@ -51,5 +51,8 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	if (const auto messaging = F4SE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnF4SEMessage);
 	}
+	if (const auto papyrus = F4SE::GetPapyrusInterface()) {
+		papyrus->Register(PS::RegisterPapyrus);
+	}
 	return true;
 }
