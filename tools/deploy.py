@@ -4,7 +4,9 @@
     python tools/deploy.py           — PoseSnapshot.dll в Data\\F4SE\\Plugins
     python tools/deploy.py --remove  — убрать DLL
 
-Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F12 в игре).
+Рядом кладётся PoseSnapshot.ini (клавиши, серия; прежний — в Backup).
+Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F12 в игре), серии F10 —
+в PoseSnapshot\\series_<время>\\.
 Перезаписываемая старая DLL сначала уезжает в <игра>\\Backup.
 """
 
@@ -18,6 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAME = os.environ.get('FO4_PATH', r'D:\Games\Fallout 4')
 DLL = 'PoseSnapshot.dll'
+INI = 'PoseSnapshot.ini'
 TARGET = os.path.join(GAME, 'Data', 'F4SE', 'Plugins', DLL)
 
 
@@ -57,6 +60,11 @@ def main():
     backup(TARGET)
     shutil.copy2(source, TARGET)
     print('положено:', TARGET)
+    ini = os.path.join(os.path.dirname(TARGET), INI)
+    if os.path.exists(ini):
+        backup(ini)
+    shutil.copy2(os.path.join(ROOT, INI), ini)
+    print('положено:', ini)
 
 
 if __name__ == '__main__':

@@ -22,24 +22,37 @@ namespace PS
 		constexpr std::size_t kSkinWorlds = 0x28;
 		constexpr std::size_t kSkinWorldCount = 0x38;
 
+		constexpr int kDefaultSeriesKey = 0x79;  // F10
+
 		std::atomic<bool> g_pending{ false };
 		int               g_key = kDefaultKey;
+		int               g_seriesKey = kDefaultSeriesKey;
+		int               g_seriesShots = 40;
+		int               g_seriesInterval = 250;  // ms
 
-		// Data\F4SE\Plugins\PoseSnapshot.ini: Key=<virtual key code, e.g. 0x7B = F12>
+		// Data\F4SE\Plugins\PoseSnapshot.ini: Key=<virtual key code, e.g. 0x7B = F12>; a series of snapshots of the coat
+		// wearers: SeriesKey=<code, 0x79 = F10>, SeriesShots=<count>, SeriesInterval=<ms between them>
 		void ReadSettings()
 		{
 			std::ifstream in("Data\\F4SE\\Plugins\\PoseSnapshot.ini");
 			std::string   line;
+			const std::pair<std::string_view, int*> settings[] = { { "Key="sv, &g_key }, { "SeriesKey="sv, &g_seriesKey },
+				{ "SeriesShots="sv, &g_seriesShots }, { "SeriesInterval="sv, &g_seriesInterval } };
 			while (std::getline(in, line)) {
-				if (line.starts_with("Key=")) {
-					try {
-						g_key = std::stoi(line.substr(4), nullptr, 0);
-					} catch (...) {
-						logger::info("PoseSnapshot.ini: bad key '{}'"sv, line);
+				for (const auto& [name, value] : settings) {
+					if (line.starts_with(name)) {
+						try {
+							*value = std::stoi(line.substr(name.size()), nullptr, 0);
+						} catch (...) {
+							logger::info("PoseSnapshot.ini: bad value '{}'"sv, line);
+						}
 					}
 				}
 			}
-			logger::info("snapshot key 0x{:X}"sv, g_key);
+			g_seriesShots = std::max(g_seriesShots, 1);
+			g_seriesInterval = std::max(g_seriesInterval, 50);
+			logger::info("snapshot key 0x{:X}, series key 0x{:X}: {} shots every {} ms"sv, g_key, g_seriesKey, g_seriesShots,
+				g_seriesInterval);
 		}
 
 		bool GameFocused()
@@ -261,21 +274,51 @@ namespace PS
 				pos.x, pos.y, pos.z, parts, geometry, cloth, nodes);
 		}
 
-		void Take()
+		// wears a part of WinterCoats (fo4-winter-coats): its model path starts with the WinterCoats folder
+		bool WearsCoat(RE::Actor* a_actor)
+		{
+			constexpr std::string_view prefix = "WinterCoats\\"sv;
+			const auto                 biped = a_actor->biped.get();
+			for (std::size_t k = 0; biped && k < std::to_underlying(RE::BIPED_OBJECT::kTotal); ++k) {
+				const auto             part = biped->object[k].part;
+				const std::string_view model = part && part->GetModel() ? part->GetModel() : "";
+				if (model.size() >= prefix.size() && _strnicmp(model.data(), prefix.data(), prefix.size()) == 0) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::filesystem::path SnapshotDir()
+		{
+			const auto logs = logger::log_directory();
+			return logs ? *logs / "PoseSnapshot" : std::filesystem::path{};
+		}
+
+		// one snapshot into a_dir; a series (a_coatOnly) keeps only the actors in a coat and stays off the HUD.
+		// Returns the number of actors written (0: no file)
+		std::size_t Take(const std::filesystem::path& a_dir, bool a_coatOnly)
 		{
 			const auto player = RE::PlayerCharacter::GetSingleton();
-			if (!player) {
-				return;
+			if (!player || a_dir.empty()) {
+				return 0;
 			}
-			std::vector<RE::Actor*> actors{ player };
+			std::vector<RE::Actor*> actors;
+			if (!a_coatOnly || WearsCoat(player)) {
+				actors.push_back(player);
+			}
 			if (const auto lists = RE::ProcessLists::GetSingleton()) {
 				const auto here = player->GetPosition();
 				for (auto& handle : lists->highActorHandles) {
 					const auto actor = handle.get();
-					if (actor && actor.get() != player && actor->Get3D() && actor->GetPosition().GetDistance(here) < kRadius) {
+					if (actor && actor.get() != player && actor->Get3D() && actor->GetPosition().GetDistance(here) < kRadius &&
+						(!a_coatOnly || WearsCoat(actor.get()))) {
 						actors.push_back(actor.get());
 					}
 				}
+			}
+			if (actors.empty()) {
+				return 0;
 			}
 			std::string body;
 			for (const auto actor : actors) {
@@ -288,36 +331,126 @@ namespace PS
 					f.left, f.right, f.top, f.bottom, f.near, f.far, f.ortho ? "true" : "false");
 			}
 
-			const auto logs = logger::log_directory();
-			if (!logs) {
-				return;
-			}
-			const auto            dir = *logs / "PoseSnapshot";
-			std::error_code       error;
-			std::filesystem::create_directories(dir, error);
-			const auto            path = dir / std::format("snap_{}.json"sv, Stamp());
-			std::ofstream         out(path, std::ios::binary | std::ios::trunc);
+			std::error_code error;
+			std::filesystem::create_directories(a_dir, error);
+			const auto    path = a_dir / std::format("snap_{}.json"sv, Stamp());
+			std::ofstream out(path, std::ios::binary | std::ios::trunc);
 			out << std::format("{{\"version\":1,\"camera\":{},\n\"actors\":[\n{}]}}\n"sv, camera, body);
 			out.close();
 			logger::info("snapshot {} ({} actors)"sv, path.string(), actors.size());
-			RE::SendHUDMessage::ShowHUDMessage(std::format("Снимок позы: {} ({})"sv, path.filename().string(),
-				actors.size()).c_str(), nullptr, false, false);
+			if (!a_coatOnly) {
+				RE::SendHUDMessage::ShowHUDMessage(std::format("Снимок позы: {} ({})"sv, path.filename().string(),
+					actors.size()).c_str(), nullptr, false, false);
+			}
+			return actors.size();
 		}
+
+		void Hud(std::string a_text)
+		{
+			if (const auto tasks = F4SE::GetTaskInterface()) {
+				tasks->AddTask([text = std::move(a_text)]() {
+					RE::SendHUDMessage::ShowHUDMessage(text.c_str(), nullptr, false, false);
+				});
+			}
+		}
+
+		// a series (the series key): g_seriesShots snapshots of the coat wearers g_seriesInterval ms apart into
+		// PoseSnapshot\series_<stamp> - press, then walk / run / sneak; the key again stops it. Runs on the poll thread,
+		// the shots themselves on the main thread one at a time
+		struct Series
+		{
+			std::filesystem::path                 dir;
+			int                                   left = 0;
+			int                                   taken = 0;
+			std::chrono::steady_clock::time_point next;
+			std::atomic<int>                      written{ 0 };
+			std::atomic<bool>                     nobody{ false };
+
+			bool Active() const { return left > 0; }
+
+			void Begin()
+			{
+				dir = SnapshotDir() / std::format("series_{}"sv, Stamp());
+				left = g_seriesShots;
+				taken = 0;
+				written = 0;
+				nobody = false;
+				next = std::chrono::steady_clock::now();
+				Hud(std::format("Серия снимков: {} за {:.1f} с — двигайтесь"sv, g_seriesShots,
+					g_seriesShots * g_seriesInterval / 1000.0));
+			}
+
+			void End(bool a_stopped)
+			{
+				while (g_pending) {   // a queued shot still writes into dir
+					std::this_thread::sleep_for(10ms);
+				}
+				left = 0;
+				logger::info("series {}: {} of {} snapshots{}"sv, dir.string(), written.load(), taken,
+					a_stopped ? " (stopped)" : "");
+				Hud(!written ? "Серия снимков: рядом никого в пальто WinterCoats"s :
+				               std::format("Серия снимков{}: {} в {}"sv, a_stopped ? " остановлена" : " готова",
+								   written.load(), dir.filename().string()));
+			}
+
+			void Tick(const F4SE::TaskInterface* a_tasks)
+			{
+				if (!Active() || std::chrono::steady_clock::now() < next) {
+					return;
+				}
+				if (nobody && !written) {   // the first shot found no one in a coat
+					End(false);
+					return;
+				}
+				if (g_pending.exchange(true)) {
+					return;
+				}
+				--left;
+				++taken;
+				next += std::chrono::milliseconds(g_seriesInterval);
+				a_tasks->AddTask([this]() {
+					if (Take(dir, true)) {
+						++written;
+					} else {
+						nobody = true;
+					}
+					g_pending = false;
+				});
+				if (!left) {
+					End(false);
+				}
+			}
+		};
+
+		Series g_series;
 
 		void Poll()
 		{
 			const auto tasks = F4SE::GetTaskInterface();
-			bool       was = false;
+			bool       was = false, seriesWas = false;
 			for (;;) {
-				std::this_thread::sleep_for(30ms);
-				const bool down = (GetAsyncKeyState(g_key) & 0x8000) != 0 && GameFocused();
+				std::this_thread::sleep_for(10ms);
+				const bool focused = GameFocused();
+				const bool down = (GetAsyncKeyState(g_key) & 0x8000) != 0 && focused;
 				if (down && !was && tasks && !g_pending.exchange(true)) {
 					tasks->AddTask([]() {
-						Take();
+						Take(SnapshotDir(), false);
 						g_pending = false;
 					});
 				}
 				was = down;
+				const bool seriesDown = (GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused;
+				if (seriesDown && !seriesWas && tasks) {
+					if (g_series.Active()) {
+						g_series.End(true);
+					} else {
+						g_series.Begin();
+					}
+				}
+				seriesWas = seriesDown;
+				if (tasks) {
+					g_series.Tick(tasks);
+				}
 			}
 		}
 	}
