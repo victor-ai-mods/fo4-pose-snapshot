@@ -1,5 +1,5 @@
 Scriptname PoseSnapshotTour Hidden
-{The pose tour: PoseSnapshot.dll calls Tour() on F10. The companion in a WinterCoats coat stands, walks ahead along
+{The pose tour: PoseSnapshot.dll calls Tour(companion) on F10. The companion in a WinterCoats coat stands, walks ahead along
 her facing, runs back, walks ahead sneaking, sneaks on the spot (the kneel) and walks back, a snapshot series per step
 (PoseSnapshot\tour_<stamp>\<step>) - the poses for fitting the coat's cloth. The player stands still meanwhile.}
 
@@ -26,8 +26,8 @@ Function Still(Actor akActor, string asStep, float afSeconds) global
 	PoseSnapshot.Log(asStep + ": sneaking " + akActor.IsSneaking())
 EndFunction
 
-Function Tour() global
-	Actor a = PoseSnapshot.CoatWearer()
+; a: the companion in a coat, found by the DLL on the main thread
+Function Tour(Actor a) global
 	If a == None
 		PoseSnapshot.TourDone(1)
 		Return

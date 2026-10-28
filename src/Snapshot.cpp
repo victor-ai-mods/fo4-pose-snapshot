@@ -451,6 +451,37 @@ namespace PS
 		constexpr auto                        kTourTimeout = 180s;
 		std::chrono::steady_clock::time_point g_tourStart;
 
+		// the actor in a WinterCoats coat nearest to the player (not the player) within kRadius; a_log: every high
+		// actor near, in a coat or not, into the log
+		RE::Actor* FindCoatWearer(bool a_log)
+		{
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			const auto lists = RE::ProcessLists::GetSingleton();
+			if (!player || !lists) {
+				return nullptr;
+			}
+			const auto here = player->GetPosition();
+			RE::Actor* best = nullptr;
+			float      bestDistance = kRadius;
+			for (auto& handle : lists->highActorHandles) {
+				const auto actor = handle.get();
+				if (!actor || actor.get() == player) {
+					continue;
+				}
+				const float d = actor->GetPosition().GetDistance(here);
+				const bool  coat = actor->Get3D() && WearsCoat(actor.get());
+				if (a_log && d < kRadius) {
+					logger::info("  {} {:08X}: {:.0f} away, 3D {}, coat {}"sv, actor->GetDisplayFullName(),
+						actor->GetFormID(), d, actor->Get3D() != nullptr, coat);
+				}
+				if (coat && d < bestDistance) {
+					best = actor.get();
+					bestDistance = d;
+				}
+			}
+			return best;
+		}
+
 		void StartTour()
 		{
 			if (g_tourActive && std::chrono::steady_clock::now() - g_tourStart > kTourTimeout) {
@@ -463,18 +494,29 @@ namespace PS
 			}
 			g_tourStart = std::chrono::steady_clock::now();
 			g_tourDir = SnapshotDir() / std::format("tour_{}"sv, Stamp());
-			Hud("Обход поз: стойте на месте, около минуты"s);
 			const auto tasks = F4SE::GetTaskInterface();
 			tasks->AddTask([]() {
+				// the companion is looked for here, on the main thread as for a snapshot (the first build asked from
+				// the script - CoatWearer on a Papyrus thread found no one next to Cait in a coat, 2026-10-28)
+				const auto actor = FindCoatWearer(true);
+				if (!actor) {
+					g_tourActive = false;
+					RE::SendHUDMessage::ShowHUDMessage("Обход поз: рядом никого в пальто WinterCoats", nullptr, false, false);
+					return;
+				}
 				const auto game = RE::GameVM::GetSingleton();
 				const auto vm = game ? game->GetVM().get() : nullptr;
 				const bool ok = vm && Papyrus::detail::DispatchStaticCall(vm, RE::BSFixedString("PoseSnapshotTour"),
-				                                                          RE::BSFixedString("Tour"), RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+				                                                          RE::BSFixedString("Tour"),
+				                                                          RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{}, actor);
 				logger::info("pose tour {}: {}"sv, g_tourDir.string(), ok ? "started" : "no PoseSnapshotTour.pex?");
 				if (!ok) {
 					g_tourActive = false;
 					RE::SendHUDMessage::ShowHUDMessage("Обход поз: нет скрипта PoseSnapshotTour", nullptr, false, false);
+					return;
 				}
+				RE::SendHUDMessage::ShowHUDMessage(std::format("Обход поз: {}; стойте на месте, около минуты"sv,
+					actor->GetDisplayFullName()).c_str(), nullptr, false, false);
 			});
 		}
 
@@ -535,25 +577,9 @@ namespace PS
 		// the actor in a WinterCoats coat nearest to the player (not the player), none: None
 		RE::Actor* CoatWearer(std::monostate)
 		{
-			const auto player = RE::PlayerCharacter::GetSingleton();
-			const auto lists = RE::ProcessLists::GetSingleton();
-			if (!player || !lists) {
-				return nullptr;
-			}
-			const auto here = player->GetPosition();
-			RE::Actor* best = nullptr;
-			float      bestDistance = kRadius;
-			for (auto& handle : lists->highActorHandles) {
-				const auto actor = handle.get();
-				if (actor && actor.get() != player && actor->Get3D() && WearsCoat(actor.get())) {
-					const float d = actor->GetPosition().GetDistance(here);
-					if (d < bestDistance) {
-						best = actor.get();
-						bestDistance = d;
-					}
-				}
-			}
-			return best;
+			const auto actor = FindCoatWearer(true);
+			logger::info("CoatWearer from Papyrus: {}"sv, actor ? actor->GetDisplayFullName() : "none");
+			return actor;
 		}
 
 		// a series of a_shots snapshots a_interval ms apart into the tour's folder\a_label (a running one ends); the
