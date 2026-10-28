@@ -438,6 +438,7 @@ namespace PS
 		// for it here
 		std::atomic<bool>     g_tourActive{ false };
 		std::filesystem::path g_tourDir;
+		std::atomic<std::uint32_t> g_tourActor{ 0 };     // the companion's FormID (TourActor)
 		struct Request
 		{
 			std::string label;
@@ -497,18 +498,21 @@ namespace PS
 			const auto tasks = F4SE::GetTaskInterface();
 			tasks->AddTask([]() {
 				// the companion is looked for here, on the main thread as for a snapshot (the first build asked from
-				// the script - CoatWearer on a Papyrus thread found no one next to Cait in a coat, 2026-10-28)
+				// the script - CoatWearer on a Papyrus thread found no one next to Cait in a coat, 2026-10-28), and
+				// kept for the script's TourActor(): Tour() takes no argument - with the actor as an argument (the OG
+				// wrapper's FunctionArgs, a local freed once the call is queued) the script never started
 				const auto actor = FindCoatWearer(true);
 				if (!actor) {
 					g_tourActive = false;
 					RE::SendHUDMessage::ShowHUDMessage("Обход поз: рядом никого в пальто WinterCoats", nullptr, false, false);
 					return;
 				}
+				g_tourActor = actor->GetFormID();
 				const auto game = RE::GameVM::GetSingleton();
 				const auto vm = game ? game->GetVM().get() : nullptr;
 				const bool ok = vm && Papyrus::detail::DispatchStaticCall(vm, RE::BSFixedString("PoseSnapshotTour"),
 				                                                          RE::BSFixedString("Tour"),
-				                                                          RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{}, actor);
+				                                                          RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
 				logger::info("pose tour {}: {}"sv, g_tourDir.string(), ok ? "started" : "no PoseSnapshotTour.pex?");
 				if (!ok) {
 					g_tourActive = false;
@@ -582,6 +586,15 @@ namespace PS
 			return actor;
 		}
 
+		// the companion the DLL chose for the running tour (F10)
+		RE::Actor* TourActor(std::monostate)
+		{
+			const auto form = RE::TESForm::GetFormByID(g_tourActor);
+			const auto actor = form ? form->As<RE::Actor>() : nullptr;
+			logger::info("TourActor: {:08X} {}"sv, g_tourActor.load(), actor ? actor->GetDisplayFullName() : "none");
+			return actor;
+		}
+
 		// a series of a_shots snapshots a_interval ms apart into the tour's folder\a_label (a running one ends); the
 		// step on the HUD (the script's strings stay ASCII: how the Papyrus compiler stores other text is not known)
 		void SeriesStart(std::monostate, std::string_view a_label, std::int32_t a_shots, std::int32_t a_interval)
@@ -636,6 +649,7 @@ namespace PS
 		}
 		constexpr auto script = "PoseSnapshot"sv;
 		a_vm->BindNativeMethod(script, "CoatWearer"sv, CoatWearer, false);     // main thread: the process lists
+		a_vm->BindNativeMethod(script, "TourActor"sv, TourActor, false);
 		a_vm->BindNativeMethod(script, "SeriesStart"sv, SeriesStart, true);
 		a_vm->BindNativeMethod(script, "SeriesStop"sv, SeriesStop, true);
 		a_vm->BindNativeMethod(script, "StopSneaking"sv, StopSneaking, false); // main thread: an actor action
