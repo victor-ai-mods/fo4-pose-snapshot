@@ -4,9 +4,11 @@
     python tools/deploy.py           — PoseSnapshot.dll в Data\\F4SE\\Plugins
     python tools/deploy.py --remove  — убрать DLL
 
-Рядом кладётся PoseSnapshot.ini (клавиши, серия; прежний — в Backup).
-Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F12 в игре), серии F10 —
-в PoseSnapshot\\series_<время>\\.
+Рядом кладётся PoseSnapshot.ini (клавиши, серия; прежний — в Backup); скрипты обхода поз — в Data\\Scripts;
+PoseSnapshot.esp (квест обхода с пакетами ИИ) — в Data и включается в обоих списках плагинов (живой в
+%LOCALAPPDATA%\\Fallout4 и копия репака в папке игры) и loadorder.txt.
+Снимки: <Мои документы>\\My Games\\Fallout4\\F4SE\\PoseSnapshot\\snap_*.json (клавиша F12 в игре), обход F10 —
+в PoseSnapshot\\tour_<время>\\, серия Shift+F10 — в PoseSnapshot\\series_<время>\\.
 Перезаписываемая старая DLL сначала уезжает в <игра>\\Backup.
 """
 
@@ -23,6 +25,25 @@ DLL = 'PoseSnapshot.dll'
 INI = 'PoseSnapshot.ini'
 TARGET = os.path.join(GAME, 'Data', 'F4SE', 'Plugins', DLL)
 SCRIPTS = os.path.join(GAME, 'Data', 'Scripts')
+ESP = 'PoseSnapshot.esp'
+LISTS = [os.path.expandvars(r'%LOCALAPPDATA%\Fallout4\Plugins.txt'), os.path.join(GAME, 'fallout4', 'Plugins.txt')]
+LOADORDER = os.path.expandvars(r'%LOCALAPPDATA%\Fallout4\loadorder.txt')
+
+
+def add_line(path, line, backup):
+    """the plugin's line at the end of a plugin list (once; the list backed up once a day first)"""
+    raw = open(path, 'rb').read()
+    nl = b'\r\n' if b'\r\n' in raw else b'\n'
+    lines = raw.decode('utf-8').splitlines()
+    if any(x.strip().lstrip('*').lower() == ESP.lower() for x in lines):
+        return False
+    if backup:
+        bak = path + '.bak-posesnapshot-' + datetime.date.today().strftime('%Y%m%d')
+        if not os.path.exists(bak):
+            shutil.copy2(path, bak)
+    lines.append(line)
+    open(path, 'wb').write(nl.join(x.encode('utf-8') for x in lines) + nl)
+    return True
 
 
 def game_running():
@@ -74,6 +95,16 @@ def main():
     for f in pex:                                   # the pose tour (F10)
         shutil.copy2(os.path.join(scripts, f), os.path.join(SCRIPTS, f))
         print('положено:', os.path.join(SCRIPTS, f))
+    esp = os.path.join(ROOT, 'build', ESP)
+    if not os.path.exists(esp):
+        sys.exit('нет %s — сначала python tools/build_esp.py' % esp)
+    shutil.copy2(esp, os.path.join(GAME, 'Data', ESP))
+    print('положено:', os.path.join(GAME, 'Data', ESP))
+    for path in LISTS:
+        if os.path.exists(path):
+            print(path, 'включён' if add_line(path, '*' + ESP, True) else 'уже включён')
+    if os.path.exists(LOADORDER):
+        print(LOADORDER, 'добавлен' if add_line(LOADORDER, ESP, False) else 'уже есть')
 
 
 if __name__ == '__main__':

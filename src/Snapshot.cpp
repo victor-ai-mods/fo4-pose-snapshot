@@ -623,12 +623,13 @@ namespace PS
 			}
 		}
 
-		// a_result: 0 done, 1 no one in a coat near the player
+		// a_result: 0 done, 1 no one in a coat near the player, 2 no PoseSnapshot.esp (the tour's quest)
 		void TourDone(std::monostate, std::int32_t a_result)
 		{
 			SeriesStop({});
 			logger::info("pose tour done ({}): {}"sv, a_result, g_tourDir.string());
 			Hud(a_result == 1 ? "Обход поз: рядом никого в пальто WinterCoats"s :
+				a_result == 2 ? "Обход поз: не включён плагин PoseSnapshot.esp"s :
 			                    std::format("Обход поз готов: {}"sv, g_tourDir.filename().string()));
 			g_tourActive = false;
 		}

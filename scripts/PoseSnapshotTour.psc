@@ -1,60 +1,97 @@
 Scriptname PoseSnapshotTour Hidden
-{The pose tour: PoseSnapshot.dll calls Tour() on F10. The companion in a WinterCoats coat stands, walks ahead along
-her facing, runs back, walks ahead sneaking, sneaks on the spot (the kneel) and walks back, a snapshot series per step
-(PoseSnapshot\tour_<stamp>\<step>) - the poses for fitting the coat's cloth. The player stands still meanwhile.}
+{The pose tour: PoseSnapshot.dll calls Tour() on F10. The companion in a WinterCoats coat stands, walks away from the
+player, runs back, walks away sneaking, sneaks on the spot (the kneel) and walks back, a snapshot series per step
+(PoseSnapshot\tour_<stamp>\<step>) - the poses for fitting the coat's cloth. The player stands still meanwhile.
+She is moved by AI packages on the aliases of PST_TourQuest (PoseSnapshot.esp, priority 100 - over her follow package
+of Followers, 90): PathToReference / StartSneaking from a script lost to that package at once (2026-10-28).}
 
-; how far ahead she walks (game units, 600 = 8.5 m)
+; how far she walks (game units, 600 = 8.5 m)
 float Function Distance() global
 	return 600.0
 EndFunction
 
-; she paths to akTarget (afRun: 0 walk, 1 run) while a series runs
-Function Path(Actor akActor, ObjectReference akTarget, string asStep, float afRun, int aiInterval) global
-	PoseSnapshot.SeriesStart(asStep, 200, aiInterval)
-	float t0 = Utility.GetCurrentRealTime()
-	bool ok = akActor.PathToReference(akTarget, afRun)
-	PoseSnapshot.SeriesStop()
-	PoseSnapshot.Log(asStep + ": path " + ok + " in " + (Utility.GetCurrentRealTime() - t0) + " s, " + \
-		akActor.GetDistance(akTarget) + " from the target, sneaking " + akActor.IsSneaking())
+; the quest's aliases (build_esp.py): 0 Target, 1 Walk, 2 Run, 3 SneakWalk, 4 SneakHold
+ReferenceAlias Function Role(Quest akQuest, int aiAlias) global
+	return akQuest.GetAlias(aiAlias) as ReferenceAlias
 EndFunction
 
-; a series while she stays where she is
-Function Still(Actor akActor, string asStep, float afSeconds) global
+; she takes a role (its package) towards akDest while a series runs, until she is there or 30 s
+Function Go(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep, int aiInterval) global
+	Role(akQuest, 0).ForceRefTo(akDest)
+	ReferenceAlias r = Role(akQuest, aiRole)
+	r.ForceRefTo(akActor)
+	akActor.EvaluatePackage()
+	PoseSnapshot.SeriesStart(asStep, 300, aiInterval)
+	float t0 = Utility.GetCurrentRealTime()
+	float d = akActor.GetDistance(akDest)
+	While d > 80.0 && Utility.GetCurrentRealTime() - t0 < 30.0
+		Utility.Wait(0.25)
+		d = akActor.GetDistance(akDest)
+	EndWhile
+	PoseSnapshot.SeriesStop()
+	PoseSnapshot.Log(asStep + ": " + (Utility.GetCurrentRealTime() - t0) + " s, " + d + " from the target, sneaking " + \
+		akActor.IsSneaking() + ", package " + akActor.GetCurrentPackage())
+	r.Clear()
+EndFunction
+
+; a series while she stays (aiRole 0: no role - her own packages)
+Function Still(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep, float afSeconds) global
+	ReferenceAlias r = None
+	If aiRole > 0
+		Role(akQuest, 0).ForceRefTo(akDest)
+		r = Role(akQuest, aiRole)
+		r.ForceRefTo(akActor)
+		akActor.EvaluatePackage()
+		Utility.Wait(1.5)
+	EndIf
 	PoseSnapshot.SeriesStart(asStep, (afSeconds * 4.0) as int, 250)
 	Utility.Wait(afSeconds)
 	PoseSnapshot.SeriesStop()
-	PoseSnapshot.Log(asStep + ": sneaking " + akActor.IsSneaking())
+	PoseSnapshot.Log(asStep + ": sneaking " + akActor.IsSneaking() + ", package " + akActor.GetCurrentPackage())
+	If r
+		r.Clear()
+	EndIf
 EndFunction
 
-; the companion: the one in a coat the DLL found on the main thread (TourActor)
 Function Tour() global
 	PoseSnapshot.Log("Tour() entered")
 	Actor a = Game.GetForm(PoseSnapshot.TourActorID()) as Actor
-	PoseSnapshot.Log("actor " + a)
+	Quest q = Game.GetFormFromFile(0x800, "PoseSnapshot.esp") as Quest
+	PoseSnapshot.Log("actor " + a + ", quest " + q)
 	If a == None
 		PoseSnapshot.TourDone(1)
 		Return
 	EndIf
+	If q == None
+		PoseSnapshot.TourDone(2)
+		Return
+	EndIf
+	q.Start()
 	Form xmarker = Game.GetForm(0x0000003B)
 	ObjectReference home = a.PlaceAtMe(xmarker)
-	ObjectReference ahead = a.PlaceAtMe(xmarker)
-	float z = a.GetAngleZ()
-	ahead.MoveTo(a, Distance() * Math.Sin(z), Distance() * Math.Cos(z), 0.0)
-	PoseSnapshot.Log("tour: " + a + ", angle " + z)
+	ObjectReference away = a.PlaceAtMe(xmarker)
+	; away from the player: the way she came to him is open
+	Actor player = Game.GetPlayer()
+	float dx = a.GetPositionX() - player.GetPositionX()
+	float dy = a.GetPositionY() - player.GetPositionY()
+	float n = Math.Sqrt(dx * dx + dy * dy)
+	If n < 1.0
+		dx = Math.Sin(a.GetAngleZ())
+		dy = Math.Cos(a.GetAngleZ())
+		n = 1.0
+	EndIf
+	away.MoveTo(a, Distance() * dx / n, Distance() * dy / n, 0.0)
 
-	Still(a, "1_stand", 3.0)
-	Path(a, ahead, "2_walk", 0.0, 200)
-	Path(a, home, "3_run", 1.0, 100)
-	a.StartSneaking()
-	Utility.Wait(1.0)
-	Path(a, ahead, "4_sneak_walk", 0.0, 200)
-	Utility.Wait(1.0)
-	Still(a, "5_sneak_stand", 4.0)
-	PoseSnapshot.StopSneaking(a.GetFormID())
-	Utility.Wait(1.0)
-	Path(a, home, "6_walk_back", 0.0, 200)
+	Still(q, a, 0, None, "1_stand", 3.0)
+	Go(q, a, 1, away, "2_walk", 200)
+	Go(q, a, 2, home, "3_run", 100)
+	Go(q, a, 3, away, "4_sneak_walk", 200)
+	Still(q, a, 4, away, "5_sneak_stand", 4.0)
+	Go(q, a, 1, home, "6_walk_back", 200)
 
+	q.Stop()
+	a.EvaluatePackage()
 	home.Delete()
-	ahead.Delete()
+	away.Delete()
 	PoseSnapshot.TourDone(0)
 EndFunction

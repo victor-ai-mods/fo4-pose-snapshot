@@ -41,6 +41,9 @@ def main():
     run([CMAKE, '--build', '--preset', 'release'])
     print('готово:', os.path.join(ROOT, 'build', 'vs', 'Release', 'PoseSnapshot.dll'))
     scripts()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import build_esp                                # PoseSnapshot.esp: the pose tour's quest and AI packages
+    build_esp.main()
 
 
 if __name__ == '__main__':
