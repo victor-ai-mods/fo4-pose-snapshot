@@ -52,7 +52,10 @@ PACKAGES = [
 def package(fid, edid, template, speed, flags):
     p = Record(b'PACK', fid, edid)
     p.add(b'PKDT', struct.pack('<IBBBBHH', flags, 0x12, 0, speed, 0, 0, 0))     # тип 18 = Package
-    p.add(b'PSDT', bytes.fromhex('ffff00ffff00000000000000'))                  # расписание: всегда
+    # расписание: всегда. Месяц 0 = любой: загрузчик (TESPackage::ClearData) прибавляет 1 к месяцу только у записей
+    # версии < 122, поэтому -1 «любой» лишь в старых записях; у нас (версия 131) -1 остаётся -1, проверка месяца в
+    # QualifyAsCurrentPackage не проходит и пакет не выбирается никогда (2026-10-28: Кейт не двигалась)
+    p.add(b'PSDT', bytes.fromhex('00ff00ffff00000000000000'))
     p.add(b'QNAM', struct.pack('<I', QUEST))
     location = struct.pack('<iiiI', 8, 0, ARRIVE, 0)                          # алиас 0 (Target)
     if template == TRAVEL:

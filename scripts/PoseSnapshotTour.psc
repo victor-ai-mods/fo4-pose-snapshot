@@ -16,8 +16,8 @@ ReferenceAlias Function Role(Quest akQuest, int aiAlias) global
 EndFunction
 
 ; she takes the role aiRole (its package) towards akDest; the aliases, the quest and her package into the log, the AI
-; reset once when her package is not the role's (2026-10-28: AmazingFollowerTweaks' TweakFollowersNoLoiterPackage of
-; Followers, priority 90, stayed hers - why the role's did not win was not known)
+; reset once when her package is not the role's: a companion given a command ("go there", CommandMode_Travel) keeps
+; it - EvaluatePackage without the reset is blocked then (AIProcess::QBlockPackageEvalForCompanionCommand)
 ReferenceAlias Function Assign(Quest akQuest, Actor akActor, int aiRole, ObjectReference akDest, string asStep) global
 	ReferenceAlias target = Role(akQuest, 0)
 	ReferenceAlias r = Role(akQuest, aiRole)
