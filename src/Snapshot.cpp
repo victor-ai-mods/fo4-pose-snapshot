@@ -295,16 +295,16 @@ namespace PS
 			return logs ? *logs / "PoseSnapshot" : std::filesystem::path{};
 		}
 
-		// one snapshot into a_dir; a series (a_coatOnly) keeps only the actors in a coat and stays off the HUD.
-		// Returns the number of actors written (0: no file)
-		std::size_t Take(const std::filesystem::path& a_dir, bool a_coatOnly)
+		// one snapshot into a_dir; a series (a_coatOnly) keeps only the actors in a coat and stays off the HUD, the pose
+		// tour's only the actor with the FormID a_only. Returns the number of actors written (0: no file)
+		std::size_t Take(const std::filesystem::path& a_dir, bool a_coatOnly, std::uint32_t a_only = 0)
 		{
 			const auto player = RE::PlayerCharacter::GetSingleton();
 			if (!player || a_dir.empty()) {
 				return 0;
 			}
 			std::vector<RE::Actor*> actors;
-			if (!a_coatOnly || WearsCoat(player)) {
+			if ((!a_coatOnly || WearsCoat(player)) && !a_only) {
 				actors.push_back(player);
 			}
 			if (const auto lists = RE::ProcessLists::GetSingleton()) {
@@ -312,7 +312,7 @@ namespace PS
 				for (auto& handle : lists->highActorHandles) {
 					const auto actor = handle.get();
 					if (actor && actor.get() != player && actor->Get3D() && actor->GetPosition().GetDistance(here) < kRadius &&
-						(!a_coatOnly || WearsCoat(actor.get()))) {
+						(!a_coatOnly || WearsCoat(actor.get())) && (!a_only || actor->GetFormID() == a_only)) {
 						actors.push_back(actor.get());
 					}
 				}
@@ -365,18 +365,20 @@ namespace PS
 			int                                   taken = 0;
 			int                                   interval = 250;
 			bool                                  quiet = false;
+			std::uint32_t                         only = 0;   // the pose tour: only its actor (FormID)
 			std::chrono::steady_clock::time_point next;
 			std::atomic<int>                      written{ 0 };
 			std::atomic<bool>                     nobody{ false };
 
 			bool Active() const { return left > 0; }
 
-			void Begin(std::filesystem::path a_dir, int a_shots, int a_interval, bool a_quiet)
+			void Begin(std::filesystem::path a_dir, int a_shots, int a_interval, bool a_quiet, std::uint32_t a_only = 0)
 			{
 				dir = std::move(a_dir);
 				left = std::max(a_shots, 1);
 				interval = std::max(a_interval, 50);
 				quiet = a_quiet;
+				only = a_only;
 				taken = 0;
 				written = 0;
 				nobody = false;
@@ -418,7 +420,7 @@ namespace PS
 				// (after a stall - a loading screen, a menu - no burst of the missed shots)
 				next = std::max(next + std::chrono::milliseconds(interval), std::chrono::steady_clock::now());
 				a_tasks->AddTask([this]() {
-					if (Take(dir, true)) {
+					if (Take(dir, true, only)) {
 						++written;
 					} else {
 						nobody = true;
@@ -435,11 +437,22 @@ namespace PS
 
 		// the pose tour (the series key): PoseSnapshot.dll calls the global Papyrus function PoseSnapshotTour.Tour(),
 		// the script walks the companion in a coat through the poses and asks for a series per step (the natives
-		// below) into PoseSnapshot\tour_<stamp>\<step>. The poll thread runs the series: the script's requests wait
-		// for it here
+		// below) into PoseSnapshot\tour_<stamp>\<step> - or, with TourItems in the ini, puts on each of those coats
+		// in turn: tour_<stamp>\<n>_<coat's model>\<step>. The poll thread runs the series: the script's requests
+		// wait for it here. The series key during a tour stops it after the running step
 		std::atomic<bool>     g_tourActive{ false };
+		std::atomic<bool>     g_tourCancel{ false };
 		std::filesystem::path g_tourDir;
 		std::atomic<std::uint32_t> g_tourActor{ 0 };     // the companion's FormID (TourActor)
+		struct TourCoat
+		{
+			std::uint32_t id = 0;
+			std::string   dir;     // <n>_<the female model's file name>
+			std::string   label;   // the name without the ini's common start
+		};
+		std::vector<TourCoat> g_tourCoats;      // set on the main thread before Tour() runs, read-only after
+		std::uint32_t         g_tourWorn = 0;   // the coat she wore when the tour started (put back at its end)
+		std::atomic<int>      g_tourCoat{ -1 }; // the coat being walked (for the HUD)
 		struct Request
 		{
 			std::string label;
@@ -449,9 +462,80 @@ namespace PS
 		std::mutex             g_requestLock;
 		std::optional<Request> g_startRequest;
 		bool                   g_stopRequest = false;
-		// a tour whose script never reported back (a Papyrus error) frees the key after this long
+		// a tour whose script never reported back (a Papyrus error) frees the key after this long per coat
 		constexpr auto                        kTourTimeout = 180s;
-		std::chrono::steady_clock::time_point g_tourStart;
+		std::chrono::steady_clock::time_point g_tourDeadline;
+
+		// PoseSnapshot.ini: TourItems=<plugin>|<start of the item name>, any number of lines (as OutfitCycle.ini's
+		// Items; read at each tour) -> the plugin's armors with such names, per line in FormID order
+		std::vector<TourCoat> TourCoats()
+		{
+			std::vector<std::pair<std::string, std::string>> rules;
+			std::ifstream in("Data\\F4SE\\Plugins\\PoseSnapshot.ini", std::ios::binary);
+			std::string   line;
+			while (std::getline(in, line)) {
+				if (line.starts_with("\xEF\xBB\xBF"sv)) {
+					line.erase(0, 3);
+				}
+				while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+					line.pop_back();
+				}
+				const auto bar = line.find('|');
+				if (line.starts_with("TourItems="sv) && bar != std::string::npos) {
+					rules.emplace_back(line.substr(10, bar - 10), line.substr(bar + 1));
+				}
+			}
+			std::vector<TourCoat> coats;
+			const auto            data = RE::TESDataHandler::GetSingleton();
+			if (!data) {
+				return coats;
+			}
+			for (const auto& [plugin, prefix] : rules) {
+				std::vector<RE::TESObjectARMO*> found;
+				for (const auto armor : data->GetFormArray<RE::TESObjectARMO>()) {
+					const auto file = armor ? armor->GetFile(0) : nullptr;
+					if (file && _stricmp(std::string(file->GetFilename()).c_str(), plugin.c_str()) == 0 &&
+						RE::TESFullName::GetFullName(*armor).starts_with(prefix)) {
+						found.push_back(armor);
+					}
+				}
+				std::ranges::sort(found, {}, [](const auto* a_armor) { return a_armor->GetFormID(); });
+				for (const auto armor : found) {
+					if (std::ranges::any_of(coats, [&](const TourCoat& a_coat) { return a_coat.id == armor->GetFormID(); })) {
+						continue;
+					}
+					std::string model;
+					if (!armor->modelArray.empty() && armor->modelArray[0].armorAddon) {
+						const auto path = armor->modelArray[0].armorAddon->bipedModel[1].GetModel();
+						model = std::filesystem::path(path ? path : "").stem().string();
+					}
+					auto label = std::string(RE::TESFullName::GetFullName(*armor).substr(prefix.size()));
+					while (label.starts_with(" "sv) || label.starts_with(","sv) || label.starts_with("·"sv)) {
+						label.erase(0, label.starts_with("·"sv) ? "·"sv.size() : 1);
+					}
+					coats.push_back({ armor->GetFormID(),
+						std::format("{}_{}"sv, coats.size() + 1, model.empty() ? std::format("{:08X}"sv, armor->GetFormID()) : model),
+						label });
+				}
+			}
+			return coats;
+		}
+
+		// the armor whose part's model is in the WinterCoats folder (the coat she wears), 0: none
+		std::uint32_t WornCoat(RE::Actor* a_actor)
+		{
+			constexpr std::string_view prefix = "WinterCoats\\"sv;
+			const auto                 biped = a_actor->biped.get();
+			for (std::size_t k = 0; biped && k < std::to_underlying(RE::BIPED_OBJECT::kTotal); ++k) {
+				const auto&            o = biped->object[k];
+				const std::string_view model = o.part && o.part->GetModel() ? o.part->GetModel() : "";
+				if (o.parent.object && model.size() >= prefix.size() &&
+					_strnicmp(model.data(), prefix.data(), prefix.size()) == 0) {
+					return o.parent.object->GetFormID();
+				}
+			}
+			return 0;
+		}
 
 		// the actor in a WinterCoats coat nearest to the player (not the player) within kRadius; a_log: every high
 		// actor near, in a coat or not, into the log
@@ -486,15 +570,19 @@ namespace PS
 
 		void StartTour()
 		{
-			if (g_tourActive && std::chrono::steady_clock::now() - g_tourStart > kTourTimeout) {
-				logger::info("pose tour {}: no TourDone in {} s, dropped"sv, g_tourDir.string(), kTourTimeout.count());
+			if (g_tourActive && std::chrono::steady_clock::now() > g_tourDeadline) {
+				logger::info("pose tour {}: no TourDone in time, dropped"sv, g_tourDir.string());
 				g_tourActive = false;
 			}
 			if (g_tourActive.exchange(true)) {
-				Hud("Обход поз уже идёт"s);
+				if (!g_tourCancel.exchange(true)) {
+					Hud("Обход поз: остановлю после этого шага"s);
+				}
 				return;
 			}
-			g_tourStart = std::chrono::steady_clock::now();
+			g_tourCancel = false;
+			g_tourCoat = -1;
+			g_tourDeadline = std::chrono::steady_clock::now() + kTourTimeout;
 			g_tourDir = SnapshotDir() / std::format("tour_{}"sv, Stamp());
 			const auto tasks = F4SE::GetTaskInterface();
 			tasks->AddTask([]() {
@@ -508,6 +596,13 @@ namespace PS
 					return;
 				}
 				g_tourActor = actor->GetFormID();
+				g_tourCoats = TourCoats();
+				g_tourWorn = WornCoat(actor);
+				g_tourDeadline = std::chrono::steady_clock::now() + kTourTimeout * std::max<std::size_t>(g_tourCoats.size(), 1);
+				for (const auto& coat : g_tourCoats) {
+					logger::info("  tour coat {:08X} {} ({})"sv, coat.id, coat.dir, coat.label);
+				}
+				logger::info("  worn now {:08X}"sv, g_tourWorn);
 				const auto game = RE::GameVM::GetSingleton();
 				const auto vm = game ? game->GetVM().get() : nullptr;
 				const bool ok = vm && Papyrus::detail::DispatchStaticCall(vm, RE::BSFixedString("PoseSnapshotTour"),
@@ -519,8 +614,10 @@ namespace PS
 					RE::SendHUDMessage::ShowHUDMessage("Обход поз: нет скрипта PoseSnapshotTour", nullptr, false, false);
 					return;
 				}
-				RE::SendHUDMessage::ShowHUDMessage(std::format("Обход поз: {}; стойте на месте, около минуты"sv,
-					actor->GetDisplayFullName()).c_str(), nullptr, false, false);
+				RE::SendHUDMessage::ShowHUDMessage((g_tourCoats.empty() ?
+					std::format("Обход поз: {}; стойте на месте, около минуты"sv, actor->GetDisplayFullName()) :
+					std::format("Обход поз: {}, пальто: {}; стойте на месте, около {} мин (F10 — остановить)"sv,
+						actor->GetDisplayFullName(), g_tourCoats.size(), g_tourCoats.size())).c_str(), nullptr, false, false);
 			});
 		}
 
@@ -566,7 +663,7 @@ namespace PS
 							g_series.End(true);
 						}
 						g_series.Begin(g_tourDir / g_startRequest->label, g_startRequest->shots, g_startRequest->interval,
-							true);
+							true, g_tourActor);
 						g_startRequest.reset();
 					}
 				}
@@ -597,8 +694,12 @@ namespace PS
 			static const std::pair<std::string_view, std::string_view> steps[] = { { "1_stand"sv, "стоит"sv },
 				{ "2_walk"sv, "идёт"sv }, { "3_run"sv, "бежит"sv }, { "4_sneak_walk"sv, "идёт крадучись"sv },
 				{ "5_sneak_stand"sv, "крадётся на месте"sv }, { "6_walk_back"sv, "идёт обратно"sv } };
-			const auto it = std::ranges::find_if(steps, [&](const auto& a_step) { return a_step.first == a_label; });
-			Hud(std::format("Обход поз: {}"sv, it != std::end(steps) ? it->second : a_label));
+			const auto step = a_label.substr(a_label.find_last_of('/') + 1);   // <coat dir>/<step> on a coat tour
+			const auto it = std::ranges::find_if(steps, [&](const auto& a_step) { return a_step.first == step; });
+			const int  coat = g_tourCoat;
+			Hud(std::format("Обход поз{}: {}"sv,
+				coat >= 0 ? std::format(", пальто {} из {}"sv, coat + 1, g_tourCoats.size()) : ""s,
+				it != std::end(steps) ? it->second : a_label));
 			std::scoped_lock lock(g_requestLock);
 			g_startRequest = Request{ std::string(a_label), a_shots, a_interval };
 		}
@@ -623,14 +724,57 @@ namespace PS
 			}
 		}
 
-		// a_result: 0 done, 1 no one in a coat near the player, 2 no PoseSnapshot.esp (the tour's quest)
+		// the coats of PoseSnapshot.ini's TourItems (0: the tour walks the coat she wears)
+		std::int32_t TourCoatCount(std::monostate)
+		{
+			return static_cast<std::int32_t>(g_tourCoats.size());
+		}
+
+		// coat a_index: its FormID / its folder in the tour's (<n>_<model>), 0 / "" past the end
+		std::uint32_t TourCoat(std::monostate, std::int32_t a_index)
+		{
+			return a_index >= 0 && a_index < std::ssize(g_tourCoats) ? g_tourCoats[a_index].id : 0;
+		}
+
+		std::string TourCoatDir(std::monostate, std::int32_t a_index)
+		{
+			return a_index >= 0 && a_index < std::ssize(g_tourCoats) ? g_tourCoats[a_index].dir : ""s;
+		}
+
+		// the script puts coat a_index on: the HUD and the log say which
+		void TourCoatStart(std::monostate, std::int32_t a_index)
+		{
+			if (a_index < 0 || a_index >= std::ssize(g_tourCoats)) {
+				return;
+			}
+			g_tourCoat = a_index;
+			const auto& coat = g_tourCoats[a_index];
+			logger::info("tour coat {} of {}: {:08X} {}"sv, a_index + 1, g_tourCoats.size(), coat.id, coat.dir);
+			Hud(std::format("Обход поз, пальто {} из {}: {}"sv, a_index + 1, g_tourCoats.size(), coat.label));
+		}
+
+		// the coat she wore when the tour started (FormID), 0: none
+		std::uint32_t TourWornCoat(std::monostate)
+		{
+			return g_tourWorn;
+		}
+
+		// the series key was pressed during the tour: stop after the running step
+		bool TourCancelled(std::monostate)
+		{
+			return g_tourCancel;
+		}
+
+		// a_result: 0 done, 1 no one in a coat near the player, 2 no PoseSnapshot.esp (the tour's quest), 3 stopped
 		void TourDone(std::monostate, std::int32_t a_result)
 		{
 			SeriesStop({});
 			logger::info("pose tour done ({}): {}"sv, a_result, g_tourDir.string());
 			Hud(a_result == 1 ? "Обход поз: рядом никого в пальто WinterCoats"s :
 				a_result == 2 ? "Обход поз: не включён плагин PoseSnapshot.esp"s :
+				a_result == 3 ? std::format("Обход поз остановлен: {}"sv, g_tourDir.filename().string()) :
 			                    std::format("Обход поз готов: {}"sv, g_tourDir.filename().string()));
+			g_tourCoat = -1;
 			g_tourActive = false;
 		}
 
@@ -650,6 +794,12 @@ namespace PS
 		a_vm->BindNativeMethod(script, "SeriesStart"sv, SeriesStart, true);
 		a_vm->BindNativeMethod(script, "SeriesStop"sv, SeriesStop, true);
 		a_vm->BindNativeMethod(script, "StopSneaking"sv, StopSneaking, false); // main thread: an actor action
+		a_vm->BindNativeMethod(script, "TourCoatCount"sv, TourCoatCount, true);
+		a_vm->BindNativeMethod(script, "TourCoat"sv, TourCoat, true);
+		a_vm->BindNativeMethod(script, "TourCoatDir"sv, TourCoatDir, true);
+		a_vm->BindNativeMethod(script, "TourCoatStart"sv, TourCoatStart, true);
+		a_vm->BindNativeMethod(script, "TourWornCoat"sv, TourWornCoat, true);
+		a_vm->BindNativeMethod(script, "TourCancelled"sv, TourCancelled, true);
 		a_vm->BindNativeMethod(script, "TourDone"sv, TourDone, true);
 		a_vm->BindNativeMethod(script, "Log"sv, Log, true);
 		return true;
