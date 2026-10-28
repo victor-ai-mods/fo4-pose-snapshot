@@ -29,7 +29,8 @@ EndFunction
 ; the companion: the one in a coat the DLL found on the main thread (TourActor)
 Function Tour() global
 	PoseSnapshot.Log("Tour() entered")
-	Actor a = PoseSnapshot.TourActor()
+	Actor a = Game.GetForm(PoseSnapshot.TourActorID()) as Actor
+	PoseSnapshot.Log("actor " + a)
 	If a == None
 		PoseSnapshot.TourDone(1)
 		Return
@@ -49,7 +50,7 @@ Function Tour() global
 	Path(a, ahead, "4_sneak_walk", 0.0, 200)
 	Utility.Wait(1.0)
 	Still(a, "5_sneak_stand", 4.0)
-	PoseSnapshot.StopSneaking(a)
+	PoseSnapshot.StopSneaking(a.GetFormID())
 	Utility.Wait(1.0)
 	Path(a, home, "6_walk_back", 0.0, 200)
 

@@ -497,10 +497,9 @@ namespace PS
 			g_tourDir = SnapshotDir() / std::format("tour_{}"sv, Stamp());
 			const auto tasks = F4SE::GetTaskInterface();
 			tasks->AddTask([]() {
-				// the companion is looked for here, on the main thread as for a snapshot (the first build asked from
-				// the script - CoatWearer on a Papyrus thread found no one next to Cait in a coat, 2026-10-28), and
-				// kept for the script's TourActor(): Tour() takes no argument - with the actor as an argument (the OG
-				// wrapper's FunctionArgs, a local freed once the call is queued) the script never started
+				// the companion is looked for here, on the main thread as for a snapshot, and kept for the script's
+				// TourActorID(): Tour() takes no argument - with the actor as an argument (the OG wrapper's
+				// FunctionArgs, a local freed once the call is queued) the script never started (2026-10-28)
 				const auto actor = FindCoatWearer(true);
 				if (!actor) {
 					g_tourActive = false;
@@ -576,23 +575,18 @@ namespace PS
 			}
 		}
 
-		// natives of the Papyrus script PoseSnapshot (scripts\PoseSnapshot.psc), for PoseSnapshotTour.psc
+		// natives of the Papyrus script PoseSnapshot (scripts\PoseSnapshot.psc), for PoseSnapshotTour.psc. An actor goes
+		// to the script as its FormID (Game.GetForm there): an RE::Actor* returned from a native reached the script as
+		// None on 1.10.163 (Cait, 2026-10-28; she has her own scripts bound - CommonLibF4's PackVariable looks for or
+		// makes an object of the exact type Actor), no error logged
 
-		// the actor in a WinterCoats coat nearest to the player (not the player), none: None
-		RE::Actor* CoatWearer(std::monostate)
-		{
-			const auto actor = FindCoatWearer(true);
-			logger::info("CoatWearer from Papyrus: {}"sv, actor ? actor->GetDisplayFullName() : "none");
-			return actor;
-		}
-
-		// the companion the DLL chose for the running tour (F10)
-		RE::Actor* TourActor(std::monostate)
+		// the companion the DLL chose for the running tour (F10), 0: none
+		std::uint32_t TourActorID(std::monostate)
 		{
 			const auto form = RE::TESForm::GetFormByID(g_tourActor);
 			const auto actor = form ? form->As<RE::Actor>() : nullptr;
-			logger::info("TourActor: {:08X} {}"sv, g_tourActor.load(), actor ? actor->GetDisplayFullName() : "none");
-			return actor;
+			logger::info("TourActorID: {:08X} {}"sv, g_tourActor.load(), actor ? actor->GetDisplayFullName() : "none");
+			return actor ? g_tourActor.load() : 0;
 		}
 
 		// a series of a_shots snapshots a_interval ms apart into the tour's folder\a_label (a running one ends); the
@@ -616,13 +610,15 @@ namespace PS
 		}
 
 		// Actor::StopSneaking (1.10.163 RVA 0xD72510): if sneaking, performs the sneak action - Papyrus has only
-		// StartSneaking
-		void StopSneaking(std::monostate, RE::Actor* a_actor)
+		// StartSneaking. The actor by FormID (as TourActorID)
+		void StopSneaking(std::monostate, std::uint32_t a_actorID)
 		{
-			if (a_actor) {
+			const auto form = RE::TESForm::GetFormByID(a_actorID);
+			if (const auto actor = form ? form->As<RE::Actor>() : nullptr) {
 				using func_t = void(RE::Actor*);
 				static REL::Relocation<func_t*> func{ REL::ID(564788) };
-				func(a_actor);
+				func(actor);
+				logger::info("StopSneaking {:08X}: sneaking now {}"sv, a_actorID, actor->IsSneaking());
 			}
 		}
 
@@ -648,8 +644,7 @@ namespace PS
 			return false;
 		}
 		constexpr auto script = "PoseSnapshot"sv;
-		a_vm->BindNativeMethod(script, "CoatWearer"sv, CoatWearer, false);     // main thread: the process lists
-		a_vm->BindNativeMethod(script, "TourActor"sv, TourActor, false);
+		a_vm->BindNativeMethod(script, "TourActorID"sv, TourActorID, true);
 		a_vm->BindNativeMethod(script, "SeriesStart"sv, SeriesStart, true);
 		a_vm->BindNativeMethod(script, "SeriesStop"sv, SeriesStop, true);
 		a_vm->BindNativeMethod(script, "StopSneaking"sv, StopSneaking, false); // main thread: an actor action
