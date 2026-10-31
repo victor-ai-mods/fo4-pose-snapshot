@@ -89,14 +89,20 @@ def havok_offset(pf, m, P, bones):
 class Files:
     """meshes from loose files first, then the archives"""
 
-    def __init__(self):
+    def __init__(self, overlay=True):
         self.index = None
         self.cache = {}
+        self.overlay = os.environ.get('SNAP_MESH_OVERLAY') if overlay else None
 
     def read(self, rel):
         rel = rel.replace('/', '\\').lstrip('\\')
         if not rel.lower().startswith('meshes\\'):
             rel = 'meshes\\' + rel
+        # SNAP_MESH_OVERLAY=<a Data folder>: its loose meshes before the game's (a build tried on a snapshot without
+        # deploying it, 2026-10-31)
+        for root in [self.overlay] if self.overlay else []:
+            if os.path.exists(os.path.join(root, rel)):
+                return open(os.path.join(root, rel), 'rb').read()
         loose = os.path.join(DATA, rel)
         if os.path.exists(loose):
             return open(loose, 'rb').read()
@@ -178,6 +184,21 @@ def actor_objects(actor, files, origin):
     cloth = {}
     everywhere = [(p['model'], os.path.basename(p['model'])) for p in actor['parts'] if p['model']]
     everywhere.append((facegen, 'Голова'))
+    # an overlay build (SNAP_MESH_OVERLAY) may cut its shapes / order its bones otherwise than the NIF the game drew:
+    # the snapshot's bone transforms named by the game's NIF (same shape name, as many bones), then looked up by name
+    by_name = {}
+    if files.overlay:
+        base = Files(overlay=False)
+        for g in actor['geometry']:
+            rel, _label = source(g['node'])
+            worlds = g.get('bone_worlds')
+            if not rel or not worlds:
+                continue
+            bs = next((x for x in base.shapes(rel)[0] or () if x['name'] == nodes[g['node']]['name']), None)
+            if bs and len(bs['bone_names']) == len(worlds):
+                for name, w in zip(bs['bone_names'], worlds):
+                    if name and w is not None:
+                        by_name[name.lower()] = w
     for g in actor['geometry']:
         node = nodes[g['node']]
         rel, label = source(g['node'])
@@ -208,7 +229,10 @@ def actor_objects(actor, files, origin):
             for k, (r, t) in enumerate(sh['bonedata']):
                 d = np.eye(4)
                 d[:3, :3], d[:3, 3] = r, t
-                if k < len(worlds) and worlds[k] is not None:
+                if by_name and sh['bone_names'][k] and sh['bone_names'][k].lower() in by_name:
+                    w = xf(by_name[sh['bone_names'][k].lower()])
+                    w[:3, 3] -= origin
+                elif k < len(worlds) and worlds[k] is not None:
                     w = xf(worlds[k])
                     w[:3, 3] -= origin
                 elif k < len(g['bones']) and g['bones'][k] >= 0:
