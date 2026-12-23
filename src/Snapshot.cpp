@@ -621,6 +621,33 @@ namespace PS
 			});
 		}
 
+		// PoseSnapshot\request.txt (one word: snapshot, tour, series; deleted when taken) does what the keys do - for a
+		// game in the background, driven by a script: the keys need its window focused
+		std::string FileRequest()
+		{
+			static auto next = std::chrono::steady_clock::now();
+			const auto  now = std::chrono::steady_clock::now();
+			if (now < next) {
+				return {};
+			}
+			next = now + 250ms;
+			const auto      file = SnapshotDir() / "request.txt"sv;
+			std::error_code error;
+			if (!std::filesystem::exists(file, error)) {
+				return {};
+			}
+			std::string word;
+			{
+				std::ifstream in(file);
+				in >> word;
+			}
+			if (!word.empty()) {                    // (empty: still being written)
+				std::filesystem::remove(file, error);
+				logger::info("request.txt: {}"sv, word);
+			}
+			return word;
+		}
+
 		void Poll()
 		{
 			const auto tasks = F4SE::GetTaskInterface();
@@ -628,7 +655,9 @@ namespace PS
 			for (;;) {
 				std::this_thread::sleep_for(10ms);
 				const bool focused = GameFocused();
-				const bool down = (GetAsyncKeyState(g_key) & 0x8000) != 0 && focused;
+				const auto request = FileRequest();
+				const bool byHand = request == "series"sv;
+				const bool down = ((GetAsyncKeyState(g_key) & 0x8000) != 0 && focused) || request == "snapshot"sv;
 				if (down && !was && tasks && !g_pending.exchange(true)) {
 					tasks->AddTask([]() {
 						Take(SnapshotDir(), false);
@@ -636,11 +665,11 @@ namespace PS
 					});
 				}
 				was = down;
-				const bool seriesDown = (GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused;
+				const bool seriesDown = ((GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused) || request == "tour"sv || byHand;
 				if (seriesDown && !seriesWas && tasks) {
 					if (g_series.Active() && !g_tourActive) {
 						g_series.End(true);
-					} else if ((GetAsyncKeyState(0x10) & 0x8000) != 0) {          // VK_SHIFT: the series by hand
+					} else if (byHand || (request.empty() && (GetAsyncKeyState(0x10) & 0x8000) != 0)) {          // VK_SHIFT: the series by hand
 						if (!g_tourActive) {
 							g_series.Begin(SnapshotDir() / std::format("series_{}"sv, Stamp()), g_seriesShots,
 								g_seriesInterval, false);
