@@ -442,6 +442,7 @@ namespace PS
 		// wait for it here. The series key during a tour stops it after the running step
 		std::atomic<bool>     g_tourActive{ false };
 		std::atomic<bool>     g_tourCancel{ false };
+		std::atomic<bool>     g_tourDry{ false };   // request.txt "walk": the tour's moves without the snapshots
 		std::filesystem::path g_tourDir;
 		std::atomic<std::uint32_t> g_tourActor{ 0 };     // the companion's FormID (TourActor)
 		struct TourCoat
@@ -622,7 +623,8 @@ namespace PS
 		}
 
 		// PoseSnapshot\request.txt (one word: snapshot, tour, series; deleted when taken) does what the keys do - for a
-		// game in the background, driven by a script: the keys need its window focused
+		// game in the background, driven by a script: the keys need its window focused. "walk": the tour's moves only -
+		// a snapshot stops the game for 50-230 ms, and in one such frame a running leg is through the cloth (2026-12-23)
 		std::string FileRequest()
 		{
 			static auto next = std::chrono::steady_clock::now();
@@ -665,7 +667,7 @@ namespace PS
 					});
 				}
 				was = down;
-				const bool seriesDown = ((GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused) || request == "tour"sv || byHand;
+				const bool seriesDown = ((GetAsyncKeyState(g_seriesKey) & 0x8000) != 0 && focused) || request == "tour"sv || request == "walk"sv || byHand;
 				if (seriesDown && !seriesWas && tasks) {
 					if (g_series.Active() && !g_tourActive) {
 						g_series.End(true);
@@ -675,6 +677,9 @@ namespace PS
 								g_seriesInterval, false);
 						}
 					} else {
+						if (!g_tourActive) {
+							g_tourDry = request == "walk"sv;
+						}
 						StartTour();
 					}
 				}
@@ -729,6 +734,10 @@ namespace PS
 			Hud(std::format("Обход поз{}: {}"sv,
 				coat >= 0 ? std::format(", пальто {} из {}"sv, coat + 1, g_tourCoats.size()) : ""s,
 				it != std::end(steps) ? it->second : a_label));
+			if (g_tourDry) {
+				logger::info("walk: {}"sv, a_label);
+				return;
+			}
 			std::scoped_lock lock(g_requestLock);
 			g_startRequest = Request{ std::string(a_label), a_shots, a_interval };
 		}
